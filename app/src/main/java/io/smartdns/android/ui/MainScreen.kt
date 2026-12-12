@@ -505,6 +505,18 @@ private fun SettingsTab(onOpenWebUi: () -> Unit) {
         }
 
         val last = prefs.adLastUpdate
+        var ruleCount by remember { mutableIntStateOf(-1) }
+        LaunchedEffect(adState, last) {
+            ruleCount = withContext(Dispatchers.IO) { AdListUpdater.domainCount(context) }
+        }
+        if (ruleCount >= 0) {
+            Text(
+                if (ruleCount > 0) "当前生效规则：$ruleCount 条域名" else "当前生效规则：0 条（规则未加载，点「立即更新规则」重下）",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (ruleCount > 0) MaterialTheme.colorScheme.onSurfaceVariant
+                else MaterialTheme.colorScheme.error
+            )
+        }
         if (last > 0) {
             val stamp = remember(last) {
                 java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.CHINA).format(java.util.Date(last))

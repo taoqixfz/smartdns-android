@@ -327,17 +327,46 @@ object RuntimeInstaller {
         }
     }
 
-    /** 首次启动写入默认配置；已存在则不动（升级不覆盖用户配置）。 */
+    /** 首次启动写入默认配置；已存在则不动（升级不覆盖用户配置），但会迁移老版本默认值。 */
     fun ensureDefaultConfig(ctx: Context) {
         val target = confFile(ctx)
-        if (target.isFile && target.length() > 0) return
-        ensureDirs(ctx)
-        val template = File(confDir(ctx), "smartdns.conf.default")
-        val text = when {
-            template.isFile -> template.readText()
-            else -> ctx.assets.open("smartdns.conf").bufferedReader().use { it.readText() }
+        if (!(target.isFile && target.length() > 0)) {
+            ensureDirs(ctx)
+            val template = File(confDir(ctx), "smartdns.conf.default")
+            val text = when {
+                template.isFile -> template.readText()
+                else -> ctx.assets.open("smartdns.conf").bufferedReader().use { it.readText() }
+            }
+            target.writeText(text.replace("@RUNTIME@", root(ctx).absolutePath))
         }
-        target.writeText(text.replace("@RUNTIME@", root(ctx).absolutePath))
+        migrateKnownDefaults(ctx)
+    }
+
+    /**
+     * 老版本默认值 → 新默认值的迁移。
+     *
+     * 升级不覆盖用户配置，所以默认值变了（比如 1.3.6 关掉 dualstack-ip-selection，
+     * 不再把 AAAA 抹成 SOA）之后，老用户手上的 conf 还是旧值，必须显式改一行。
+     * 只动「和上一版默认值一字不差」的那一行，用户自己改过的配置完全不碰。
+     */
+    private fun migrateKnownDefaults(ctx: Context) {
+        runCatching {
+            val f = confFile(ctx)
+            if (!f.isFile) return
+            val text = f.readText()
+            if (!text.contains("dualstack-ip-selection yes")) return
+            val patched = text.lines().joinToString("\n") { line ->
+                if (line.trim() == "dualstack-ip-selection yes") {
+                    "dualstack-ip-selection no   # 1.3.6 起默认关闭：开着会把 v6 较慢的域名 AAAA 抹成 SOA"
+                } else {
+                    line
+                }
+            }
+            if (patched != text) {
+                f.writeText(patched)
+                AppState.log("配置迁移：关闭 dualstack-ip-selection（不再抑制 AAAA），需要重载内核生效")
+            }
+        }
     }
 
     /**

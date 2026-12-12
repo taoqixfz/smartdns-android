@@ -34,6 +34,7 @@ object AdListUpdater {
 
     private val DOMAIN_RE = Regex("^[a-z0-9*_.-]+$")
     private val WS_RE = Regex("\\s+")
+    private val FILE_RE = Regex("-file\\s+(\\S+)")
 
     data class Result(val ok: Boolean, val message: String)
 
@@ -47,6 +48,11 @@ object AdListUpdater {
     /**
      * 拉取所有订阅并重建规则文件。返回一句话结果，调用方拿去显示即可。
      * 全程在调用线程执行（请放到 IO 协程里）。
+     *
+     * 关键点：**先写到 rules.staging，成功了才整体换掉**。
+     * 以前的写法是先把 rules 目录删掉再下载，一旦网络失败（GitHub 走代理经常这样），
+     * 结果就是「规则全没了 + 时间戳照样记成刚刚更新」，广告过滤静默失效 24 小时。
+     * 现在单个订阅失败会沿用上一次的清单，全部失败则一行规则都不动。
      */
     fun update(ctx: Context, onProgress: (String) -> Unit = {}): Result {
         val list = urls(ctx)
@@ -54,76 +60,148 @@ object AdListUpdater {
             return Result(false, "没有订阅链接，先填一个再更新")
         }
 
-        val dir = rulesDir(ctx)
-        dir.deleteRecursively()
-        dir.mkdirs()
+        val oldDir = rulesDir(ctx)
+        val stageDir = File(RuntimeInstaller.confDir(ctx), "rules.staging")
+        stageDir.deleteRecursively()
+        stageDir.mkdirs()
 
         val sb = StringBuilder()
         sb.append("# 由 App 自动生成，请勿手改\n")
         sb.append("# 生成时间：").append(SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA).format(Date())).append('\n')
 
         var total = 0
+        var succeeded = 0
         val failures = mutableListOf<String>()
 
         list.forEachIndexed { index, url ->
             val n = index + 1
             onProgress("下载订阅 $n/${list.size} …")
-            val text = try {
-                download(url)
-            } catch (t: Throwable) {
-                failures += "#$n ${t.message ?: "下载失败"}"
-                return@forEachIndexed
-            }
 
-            onProgress("解析订阅 $n/${list.size} …")
-            val domains = LinkedHashSet<String>(4096)
-            text.lineSequence().forEach { line ->
-                extractDomain(line)?.let { domains.add(it) }
-            }
-            if (domains.isEmpty()) {
-                failures += "#$n 解析到 0 条域名（可能链接返回的是网页而不是规则）"
-                return@forEachIndexed
-            }
-
-            val file = File(dir, "ads-$n.conf")
-            file.bufferedWriter().use { w ->
-                domains.forEach { d ->
-                    w.write(d)
-                    w.write("\n")
+            val reason: String? = try {
+                val text = download(url)
+                onProgress("解析订阅 $n/${list.size} …")
+                val domains = LinkedHashSet<String>(4096)
+                text.lineSequence().forEach { line ->
+                    extractDomain(line)?.let { domains.add(it) }
                 }
+                when {
+                    domains.isEmpty() -> "解析到 0 条域名（可能链接返回的是网页而不是规则）"
+                    else -> {
+                        val file = File(stageDir, "ads-$n.conf")
+                        file.bufferedWriter().use { w ->
+                            domains.forEach { d ->
+                                w.write(d)
+                                w.write("\n")
+                            }
+                        }
+                        total += domains.size
+                        succeeded++
+                        // 注意：写进配置的必须是**换入之后**的最终路径，不能是 staging 路径
+                        sb.append("domain-set -name ads_").append(n)
+                            .append(" -type list -file ").append(finalPath(oldDir, n)).append('\n')
+                        sb.append("address /domain-set:ads_").append(n).append("/#\n")
+                        null
+                    }
+                }
+            } catch (t: Throwable) {
+                t.message ?: "下载失败"
             }
-            total += domains.size
 
-            sb.append("domain-set -name ads_").append(n)
-                .append(" -type list -file ").append(file.absolutePath).append('\n')
-            sb.append("address /domain-set:ads_").append(n).append("/#\n")
+            if (reason != null) {
+                // 失败的这个订阅：有旧清单就沿用，别因为一次网络抖动把整份规则清空
+                val old = File(oldDir, "ads-$n.conf")
+                if (old.isFile && old.length() > 0) {
+                    val kept = File(stageDir, "ads-$n.conf")
+                    runCatching { old.copyTo(kept, overwrite = true) }
+                    if (kept.isFile) {
+                        total += countLines(kept)
+                        sb.append("domain-set -name ads_").append(n)
+                            .append(" -type list -file ").append(finalPath(oldDir, n)).append('\n')
+                        sb.append("address /domain-set:ads_").append(n).append("/#\n")
+                        failures += "#$n $reason（沿用上次的清单）"
+                        return@forEachIndexed
+                    }
+                }
+                failures += "#$n $reason"
+            }
         }
 
+        val prefs = Prefs(ctx)
+        val stamp = SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(Date())
+
+        if (succeeded == 0) {
+            // 一条都没拿到、也没有可沿用的旧清单：现有规则保持原样，时间戳不更新，
+            // 下次打开 App 还会再试（不会干等 24 小时）
+            stageDir.deleteRecursively()
+            val message = "更新失败：${failures.joinToString("；")}；现有规则保持不变"
+            prefs.adLastResult = message
+            AppState.log("广告规则：$message")
+            return Result(false, message)
+        }
+
+        // 成功了至少一个订阅：整体替换
+        oldDir.deleteRecursively()
+        if (!stageDir.renameTo(oldDir)) {
+            stageDir.copyRecursively(oldDir, overwrite = true)
+            stageDir.deleteRecursively()
+        }
         generatedConf(ctx).writeText(sb.toString())
         RuntimeInstaller.ensureRuleInclude(ctx)
 
-        val stamp = SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(Date())
-        val prefs = Prefs(ctx)
-        prefs.adLastUpdate = System.currentTimeMillis()
-
-        val successCount = list.size - failures.size
+        if (failures.isEmpty()) {
+            prefs.adLastUpdate = System.currentTimeMillis()
+        }
         val message = when {
-            successCount == 0 -> "全部订阅都失败了：${failures.joinToString("；")}"
-            failures.isEmpty() -> "已更新 $successCount 个订阅，共 $total 条域名（$stamp）"
-            else -> "更新了 $successCount/${list.size} 个订阅，共 $total 条域名；失败：${failures.joinToString("；")}"
+            failures.isEmpty() -> "已更新 ${list.size} 个订阅，共 $total 条域名（$stamp）"
+            else -> "更新了 $succeeded/${list.size} 个订阅，共 $total 条域名；异常：${failures.joinToString("；")}"
         }
         prefs.adLastResult = message
         AppState.log("广告规则：$message")
-        return Result(successCount > 0, message)
+        return Result(true, message)
     }
 
-    /** 启动时调用：超过 24 小时没更新就顺手更新一次 */
+    /**
+     * 启动时调用：超过 24 小时没更新就顺手更新一次。
+     * 另外，规则文件缺失或为空（比如上次下载失败被清空了、或者刚重装完）也强制拉一次，
+     * 否则「广告过滤开着但一条规则都没加载」这种状态会一直没人发现。
+     */
     fun updateIfStale(ctx: Context, maxAgeHours: Long = 24) {
         val prefs = Prefs(ctx)
-        val age = System.currentTimeMillis() - prefs.adLastUpdate
-        if (age < maxAgeHours * 3600_000L) return
+        val healthy = rulesHealthy(ctx)
+        if (healthy) {
+            val age = System.currentTimeMillis() - prefs.adLastUpdate
+            if (age < maxAgeHours * 3600_000L) return
+        } else {
+            AppState.log("广告规则为空或缺失 → 强制重新拉取订阅")
+        }
         runCatching { update(ctx) }
     }
+
+    /** 规则是否真的可用：有生成的 include、清单文件存在且非空 */
+    fun rulesHealthy(ctx: Context): Boolean {
+        val gen = generatedConf(ctx)
+        if (!gen.isFile || gen.length() < 20) return false
+        val body = runCatching { gen.readText() }.getOrDefault("")
+        val files = FILE_RE.findAll(body).map { it.groupValues[1] }.toList()
+        if (files.isEmpty()) return false
+        return files.all { path ->
+            val f = File(path)
+            f.isFile && f.length() > 100
+        }
+    }
+
+    private fun finalPath(dir: File, n: Int): String = File(dir, "ads-$n.conf").absolutePath
+
+    /** 当前生效的规则条数（域名行数合计），用于设置页回显 */
+    fun domainCount(ctx: Context): Int {
+        val files = rulesDir(ctx).listFiles() ?: return 0
+        var n = 0
+        files.forEach { f -> if (f.isFile) n += countLines(f) }
+        return n
+    }
+
+    private fun countLines(f: File): Int =
+        runCatching { f.bufferedReader().use { r -> var c = 0; while (r.readLine() != null) c++; c } }.getOrDefault(0)
 
     private fun download(url: String): String {
         var current = url
