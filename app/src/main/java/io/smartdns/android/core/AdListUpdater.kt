@@ -28,18 +28,36 @@ import java.util.Locale
  */
 object AdListUpdater {
 
-    /** 默认订阅：217heidai/adblockfilters 的 smartdns 版（AdGuard/EasyList 等合并，8 小时一更） */
+    /** 默认订阅：217heidai/adblockfilters 的 smartdns 版（AdGuard/EasyList 等合并，8 小时一更）
+     *
+     * 用 jsDelivr 直连（国内可通、实测 8 秒拉完 8.8MB）；同一条 GitHub raw 地址
+     * 也都能用，[mirrors] 会自动展开出 gitmirror / ghfast 等备用入口。 */
     const val DEFAULT_URL =
-        "https://v6.gh-proxy.org/https://raw.githubusercontent.com/217heidai/adblockfilters/dist/adblocksmartdns.conf"
+        "https://cdn.jsdelivr.net/gh/217heidai/adblockfilters@dist/adblocksmartdns.conf"
 
     private val DOMAIN_RE = Regex("^[a-z0-9*_.-]+$")
     private val WS_RE = Regex("\\s+")
     private val FILE_RE = Regex("-file\\s+(\\S+)")
+    private val RAW_RE = Regex("^https?://raw\\.githubusercontent\\.com/([^/]+)/([^/]+)/([^/]+)/(.+)$")
+    private val JS_RE = Regex("^https?://(?:cdn|gcore|fastly|testingcf)\\.jsdelivr\\.net/gh/([^/]+)/([^@/]+)@([^/]+)/(.+)$")
 
     data class Result(val ok: Boolean, val message: String)
 
     fun urls(ctx: Context): List<String> =
         Prefs(ctx).adUrls.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
+
+    /** 老版本默认订阅地址（慢），升级时换成新默认值 */
+    private const val DEFAULT_URL_V1 =
+        "https://v6.gh-proxy.org/https://raw.githubusercontent.com/217heidai/adblockfilters/dist/adblocksmartdns.conf"
+
+    /** 用户没改过订阅（还是老默认值）时，升级成新的默认入口 */
+    fun migrateDefaultUrl(ctx: Context) {
+        val prefs = Prefs(ctx)
+        if (prefs.adUrls.trim() == DEFAULT_URL_V1) {
+            prefs.adUrls = DEFAULT_URL
+            AppState.log("订阅地址迁移：改用 jsDelivr 直连（老加速链拉 8MB 会超时）")
+        }
+    }
 
     fun rulesDir(ctx: Context): File = File(RuntimeInstaller.confDir(ctx), "rules")
 
@@ -204,37 +222,131 @@ object AdListUpdater {
         runCatching { f.bufferedReader().use { r -> var c = 0; while (r.readLine() != null) c++; c } }.getOrDefault(0)
 
     private fun download(url: String): String {
-        var current = url
-        repeat(5) {
-            val conn = (URL(current).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 15_000
-                readTimeout = 60_000
-                instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "SmartDNS-Android/${android.os.Build.VERSION.SDK_INT}")
-                setRequestProperty("Accept", "*/*")
-            }
+        val errs = mutableListOf<String>()
+        for (cand in mirrors(url)) {
             try {
-                val code = conn.responseCode
-                if (code in 300..399) {
-                    val loc = conn.getHeaderField("Location")
-                    if (!loc.isNullOrBlank()) {
-                        current = if (loc.startsWith("http")) loc else URL(URL(current), loc).toString()
-                        return@repeat
-                    }
-                }
-                if (code != 200) {
-                    throw RuntimeException("HTTP $code")
-                }
-                val text = conn.inputStream.bufferedReader().use { it.readText() }
-                if (text.trimStart().startsWith("<")) {
-                    throw RuntimeException("返回的是 HTML 页面，不是规则文件")
-                }
-                return text
-            } finally {
-                conn.disconnect()
+                return downloadOne(cand)
+            } catch (t: Throwable) {
+                errs += "${hostOf(cand)}: ${t.message ?: t.javaClass.simpleName}"
             }
         }
-        throw RuntimeException("重定向次数过多")
+        throw RuntimeException(errs.joinToString("；").ifBlank { "下载失败" })
+    }
+
+    private fun hostOf(u: String): String = runCatching { URL(u).host }.getOrDefault(u)
+
+    /**
+     * 把一条 GitHub raw 地址展开成多个下载源，按实测速度排序。
+     *
+     * 起因：手机实测 `v6.gh-proxy.org` 这条加速链拉 8.8MB 要两分多钟（同一网络下
+     * jsDelivr 只要 8 秒），而 App 的读超时是 60 秒 —— 于是就出现「订阅永远下不下来、
+     * 广告过滤一直空着」。所以这里不再依赖单一入口，逐个换源重试。
+     */
+    private fun mirrors(url: String): List<String> {
+        val out = LinkedHashSet<String>()
+        var raw = url.trim()
+        listOf(
+            "https://v6.gh-proxy.org/", "https://gh-proxy.com/",
+            "https://ghfast.top/", "https://ghproxy.net/"
+        ).forEach { p -> if (raw.startsWith(p, true)) raw = raw.substring(p.length) }
+
+        // jsDelivr 形式 → 还原成 GitHub raw，方便再派生别的镜像
+        JS_RE.find(raw)?.let { m ->
+            raw = "https://raw.githubusercontent.com/${m.groupValues[1]}/${m.groupValues[2]}/${m.groupValues[3]}/${m.groupValues[4]}"
+        }
+
+        val m = RAW_RE.find(raw)
+        if (m != null) {
+            val owner = m.groupValues[1]
+            val repo = m.groupValues[2]
+            val branch = m.groupValues[3]
+            val path = m.groupValues[4]
+            val rawUrl = "https://raw.githubusercontent.com/$owner/$repo/$branch/$path"
+            // 实测顺序：cdn.jsdelivr 最快（8.8MB / 8 秒），gcore、fastly 次之，gh-proxy 约 30 秒
+            out += "https://cdn.jsdelivr.net/gh/$owner/$repo@$branch/$path"
+            out += "https://gcore.jsdelivr.net/gh/$owner/$repo@$branch/$path"
+            out += "https://fastly.jsdelivr.net/gh/$owner/$repo@$branch/$path"
+            out += "https://gh-proxy.com/$rawUrl"
+            out += rawUrl
+        }
+        out += url.trim()
+        return out.toList()
+    }
+
+    /**
+     * 下载单个地址。
+     *
+     * 8.8MB 在手机网络上经常「下到一半断流」，所以这里做了两件事：
+     *  - 第一次请求带 gzip（体积只有 1.9MB）
+     *  - 万一中断，改用明文 + Range 断点续传接着下（最多 3 轮），不从头再来
+     */
+    private fun downloadOne(url: String): String {
+        var buf = java.io.ByteArrayOutputStream(9 shl 20)
+        var useGzip = true
+
+        repeat(3) { round ->
+            var current = url
+            var redirects = 0
+            while (redirects < 5) {
+                val conn = (URL(current).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 15_000
+                    readTimeout = 45_000
+                    instanceFollowRedirects = true
+                    setRequestProperty("User-Agent", "SmartDNS-Android/${android.os.Build.VERSION.SDK_INT}")
+                    setRequestProperty("Accept", "*/*")
+                    if (useGzip) {
+                        setRequestProperty("Accept-Encoding", "gzip")
+                    } else {
+                        setRequestProperty("Accept-Encoding", "identity")
+                        if (buf.size() > 0) setRequestProperty("Range", "bytes=${buf.size()}-")
+                    }
+                }
+                try {
+                    val code = conn.responseCode
+                    if (code in 300..399) {
+                        val loc = conn.getHeaderField("Location")
+                        if (!loc.isNullOrBlank()) {
+                            current = if (loc.startsWith("http")) loc else URL(URL(current), loc).toString()
+                            redirects++
+                            continue
+                        }
+                    }
+                    if (code == 200 && buf.size() > 0) {
+                        // 服务器不认 Range，只能重下
+                        buf = java.io.ByteArrayOutputStream(9 shl 20)
+                    }
+                    if (code != 200 && code != 206) throw RuntimeException("HTTP $code")
+
+                    val gzipped = useGzip && conn.contentEncoding?.contains("gzip", true) == true
+                    val input = conn.inputStream
+                    val stream = if (gzipped) java.util.zip.GZIPInputStream(input) else input
+                    stream.use { ins ->
+                        val chunk = ByteArray(64 * 1024)
+                        while (true) {
+                            val n = ins.read(chunk)
+                            if (n <= 0) break
+                            buf.write(chunk, 0, n)
+                        }
+                    }
+                    val text = String(buf.toByteArray(), Charsets.UTF_8)
+                    if (text.trimStart().startsWith("<")) {
+                        throw RuntimeException("返回的是 HTML 页面，不是规则文件")
+                    }
+                    return text
+                } catch (t: Throwable) {
+                    if (round >= 2) throw t
+                    // 断流：丢掉 gzip，下一轮用明文 + Range 续传
+                    if (useGzip) {
+                        useGzip = false
+                        buf = java.io.ByteArrayOutputStream(9 shl 20)
+                    }
+                    break
+                } finally {
+                    conn.disconnect()
+                }
+            }
+        }
+        throw RuntimeException("下载中断")
     }
 
     /**

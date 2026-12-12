@@ -14,6 +14,7 @@ class App : Application() {
         RuntimeInstaller.ensureDirs(this)
         RuntimeInstaller.ensureDefaultConfig(this)
         RuntimeInstaller.ensureRuleInclude(this)
+        AdListUpdater.migrateDefaultUrl(this)
         AppState.runtimeVersion.value = RuntimeInstaller.version(this)
 
         // 内置内核（可选）：CI 打包时会把 runtime.zip 放进 assets，
