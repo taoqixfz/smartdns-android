@@ -32,14 +32,14 @@ object Notifications {
     }
 
     /**
-     * 用系统标准排版，不再自绘通知内容。
+     * 正文自绘，但**不画图标**。
      *
-     * vivo 官方《自定义通知适配规范》写得很明确：通知卡片左侧那一格「应用图标」是系统
-     * 自己画的（必选元素），应用画不掉、也改不动；应用在自定义布局里再画一遍 App 图标
-     * 属于「图标重复」，会被判为不合规。所以我们只提供标题、正文和「停止」按钮，
-     * 那一格交给系统去画应用图标。
+     * 两个约束同时成立：
+     * 1. vivo 官方《自定义通知适配规范》：通知卡片左侧那一格「应用图标」是系统必选元素，
+     *    由系统自己画，应用画不掉；应用在自定义布局里再画一遍 App 图标属于「图标重复」。
+     * 2. 系统标准排版只在**展开后**才显示 action 按钮，收起状态下看不到「停止」。
      *
-     * 状态栏小图标用白色位图（矢量小图标在部分 ROM 上会被替换成系统占位图）。
+     * 所以：那一格图标交回系统，正文（状态文字 + 停止按钮）自己画，收起时按钮就常驻可见。
      */
     fun build(
         ctx: Context,
@@ -49,6 +49,24 @@ object Notifications {
         actions: List<Pair<String, PendingIntent>> = emptyList(),
         contentIntent: PendingIntent? = null
     ): Notification {
+        val rv = RemoteViews(ctx.packageName, R.layout.notification_compact)
+        // 系统会自己显示应用名，这里只放状态文字，避免和应用名重复
+        rv.setTextViewText(R.id.notif_text, text.ifBlank { title })
+
+        contentIntent?.let {
+            rv.setOnClickPendingIntent(R.id.notif_root, it)
+            rv.setOnClickPendingIntent(R.id.notif_text, it)
+        }
+
+        val action = actions.firstOrNull()
+        if (action != null) {
+            rv.setViewVisibility(R.id.notif_action, View.VISIBLE)
+            rv.setTextViewText(R.id.notif_action, action.first)
+            rv.setOnClickPendingIntent(R.id.notif_action, action.second)
+        } else {
+            rv.setViewVisibility(R.id.notif_action, View.GONE)
+        }
+
         val builder = NotificationCompat.Builder(ctx, channel)
             .setSmallIcon(R.drawable.ic_stat_white)
             .setContentTitle(title)
@@ -58,9 +76,10 @@ object Notifications {
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setCustomContentView(rv)
 
         contentIntent?.let { builder.setContentIntent(it) }
-        actions.firstOrNull()?.let { (label, pi) -> builder.addAction(0, label, pi) }
+        // 不再 addAction：自绘正文里已经有按钮，再加系统按钮会出现两个「停止」
         return builder.build()
     }
 }
