@@ -10,28 +10,25 @@ import io.smartdns.android.ui.MainActivity
 /**
  * 全 App 只维护**一条**常驻通知。
  *
- * 起因：内核服务和 DNS 接管服务各自 startForeground 发一条通知，两条通知在 vivo /
- * OriginOS 上会被系统折叠成「1个通知」的堆叠卡片，收起状态既看不到状态文字，
- * 也看不到自绘的「停止」按钮——自绘布局根本没机会显示。
- * 现在两个前台服务共用同一个通知 ID 和同一条通道，系统没有可折叠的对象，
- * 收起状态就是我们的自绘布局。
+ * 内核服务与 DNS 接管服务共用同一个通知 ID、同一条通道，任何一方状态变化都只刷新这一条，
+ * 通知栏里永远不会出现第二条，也就没有可折叠的对象。
  *
- * 正文统一由 [statusText] 拼：内核状态 + 是否在接管 DNS。
+ * 正文用系统标准样式（见 [Notifications.build]），不再自绘：vivo OriginOS 收起态不渲染
+ * 第三方自定义布局，会把整条通知折成「1个通知」的占位卡。
  */
 object NotifHub {
 
     const val ID = 1001
 
-    fun statusText(): String {
-        val parts = mutableListOf<String>()
-        parts += if (AppState.engineRunning.value) {
+    fun statusText(): String =
+        if (AppState.vpnRunning.value) "DNS 接管中" else "未接管 DNS"
+
+    fun titleText(): String =
+        if (AppState.engineRunning.value) {
             "运行中 · ${AppState.runtimeVersion.value.ifBlank { "内核就绪" }}"
         } else {
-            "未运行"
+            "内核未运行"
         }
-        if (AppState.vpnRunning.value) parts += "DNS 接管中"
-        return parts.joinToString(" · ")
-    }
 
     fun build(ctx: Context, override: String? = null): Notification {
         val open = PendingIntent.getActivity(
@@ -47,8 +44,9 @@ object NotifHub {
         return Notifications.build(
             ctx = ctx,
             channel = Notifications.CHANNEL_ENGINE,
-            title = "SmartDNS",
-            text = override ?: statusText(),
+            // 标题放状态，正文放接管情况：vivo 收起态只会显示系统原生这行标题+正文
+            title = override ?: titleText(),
+            text = statusText(),
             actions = listOf("停止" to stop),
             contentIntent = open
         )

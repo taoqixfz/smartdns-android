@@ -49,6 +49,13 @@ class SmartDnsService : Service() {
             runCatching { ctx.startService(intent) }
         }
 
+        /** 通知按钮 / 快捷磁贴的「全部停止」：DNS 接管和内核一起停 */
+        fun stopAllNow(ctx: Context) {
+            Prefs(ctx).engineWanted = false
+            val intent = Intent(ctx, SmartDnsService::class.java).setAction(ACTION_STOP_ALL)
+            runCatching { ContextCompat.startForegroundService(ctx, intent) }
+        }
+
         /** 改完配置后热重启内核进程，服务本身不退出。 */
         fun restart(ctx: Context) {
             val intent = Intent(ctx, SmartDnsService::class.java).setAction(ACTION_RESTART)
