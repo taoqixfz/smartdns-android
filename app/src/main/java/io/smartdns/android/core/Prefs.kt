@@ -44,4 +44,12 @@ class Prefs(context: Context) {
     var adLastResult: String
         get() = sp.getString("ad_last_result", "") ?: ""
         set(value) = sp.edit().putString("ad_last_result", value).apply()
+
+    /**
+     * 补充拦截规则（上游订阅没收的 5 个常见广告/追踪域），默认开启。
+     * 单独存一份，关闭时只是把 conf/rules.extra.conf 清空，订阅规则一条都不动。
+     */
+    var extraBlock: Boolean
+        get() = sp.getBoolean("extra_block", true)
+        set(value) = sp.edit().putBoolean("extra_block", value).apply()
 }

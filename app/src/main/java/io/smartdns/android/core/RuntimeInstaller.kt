@@ -147,12 +147,13 @@ object RuntimeInstaller {
         ensureDirs(ctx)
         runCatching {
             touchAsFile(File(logDir(ctx), "smartdns.log"))
+            touchAsFile(File(logDir(ctx), "smartdns-audit.log"))
             val conf = confFile(ctx)
             if (conf.isFile) {
                 conf.readLines().forEach { raw ->
                     val line = raw.substringBefore('#').trim()
-                    if (line.startsWith("log-file ")) {
-                        val p = line.removePrefix("log-file ").trim()
+                    if (line.startsWith("log-file ") || line.startsWith("audit-file ")) {
+                        val p = line.substringAfter(' ').trim()
                         if (p.isNotEmpty()) touchAsFile(File(p))
                     }
                 }
@@ -311,19 +312,35 @@ object RuntimeInstaller {
                 AppState.log("配置迁移：内置 adlist 规则已停用，改用订阅规则")
             }
 
-            // 2) 挂上 conf-file
+            // 2) 挂上 conf-file：订阅规则一个文件、补充拦截规则一个文件
+            //    补充规则的开关只改文件内容，不改这两行 include，避免反复改用户配置
+            ExtraRules.render(ctx)
+
             val text = conf.readText()
             val wired = text.lines().any { line ->
                 val t = line.trim()
                 !t.startsWith("#") && t.startsWith("conf-file") && t.contains("rules.generated.conf")
             }
-            if (wired) return
+            if (!wired) {
+                conf.appendText(
+                    "\n# 由 App 自动补充：广告过滤订阅规则（在「设置 → 广告过滤」里维护订阅链接）\n" +
+                        "conf-file ${gen.absolutePath}\n"
+                )
+                AppState.log("配置补全：conf-file → ${gen.absolutePath}")
+            }
 
-            conf.appendText(
-                "\n# 由 App 自动补充：广告过滤订阅规则（在「设置 → 广告过滤」里维护订阅链接）\n" +
-                    "conf-file ${gen.absolutePath}\n"
-            )
-            AppState.log("配置补全：conf-file → ${gen.absolutePath}")
+            val extra = ExtraRules.file(ctx)
+            val extraWired = conf.readText().lines().any { line ->
+                val t = line.trim()
+                !t.startsWith("#") && t.startsWith("conf-file") && t.contains("rules.extra.conf")
+            }
+            if (!extraWired) {
+                conf.appendText(
+                    "\n# 由 App 自动补充：订阅里没有的补充拦截规则（设置 → 补充拦截规则 可关）\n" +
+                        "conf-file ${extra.absolutePath}\n"
+                )
+                AppState.log("配置补全：conf-file → ${extra.absolutePath}")
+            }
         }
     }
 
@@ -340,6 +357,7 @@ object RuntimeInstaller {
             target.writeText(text.replace("@RUNTIME@", root(ctx).absolutePath))
         }
         migrateKnownDefaults(ctx)
+        migrateLatencyAndAudit(ctx)
     }
 
     /**
@@ -366,6 +384,79 @@ object RuntimeInstaller {
                 f.writeText(patched)
                 AppState.log("配置迁移：关闭 dualstack-ip-selection（不再抑制 AAAA），需要重载内核生效")
             }
+        }
+    }
+
+    /**
+     * 1.4.2 的默认值迁移：测速只留 tcp:443、响应模式改 first-ping、打开查询审计、
+     * 给腾讯系（qq.com）加「不测速 + 不用过期缓存」。
+     *
+     * 只认「和 1.4.1 默认值一字不差」的行；用户自己写过的配置不动。
+     * 这样老用户升级后不用手动改配置，也能拿到新的延迟表现。
+     */
+    private fun migrateLatencyAndAudit(ctx: Context) {
+        val f = confFile(ctx)
+        if (!f.isFile) return
+        val old = f.readText()
+        var changed = false
+
+        val lines = old.lines().map { line ->
+            when (line.trim()) {
+                "# speed-check-mode ping,tcp:80,tcp:443" -> {
+                    changed = true
+                    "speed-check-mode tcp:443   # 1.4.2：只测 443，不再白等 ping / tcp:80 两档"
+                }
+
+                "response-mode fastest-ip" -> {
+                    changed = true
+                    "response-mode first-ping   # 1.4.2：第一个测通的 IP 就返回，不等全部候选"
+                }
+
+                "# audit-enable yes" -> {
+                    changed = true
+                    "audit-enable yes"
+                }
+
+                "# audit-size 128k" -> {
+                    changed = true
+                    "audit-size 512k"
+                }
+
+                "# audit-num 2" -> {
+                    changed = true
+                    "audit-num 2"
+                }
+
+                "# audit-SOA no" -> {
+                    changed = true
+                    "audit-SOA yes"
+                }
+
+                else -> {
+                    if (line.trim().startsWith("# audit-file ")) {
+                        changed = true
+                        line.trim().removePrefix("# ")
+                    } else {
+                        line
+                    }
+                }
+            }
+        }.toMutableList()
+
+        val hasGameRule = lines.any { it.substringBefore('#').trim().startsWith("domain-rules /qq.com/") }
+        if (!hasGameRule) {
+            lines += ""
+            lines += "# 由 App 补充（1.4.2）：腾讯系（微信/QQ/三角洲行动等手游）跳过测速、不用过期缓存"
+            lines += "# 游戏接入服务器用 443 测不准，测偏了会被送到远节点；过期缓存会让客户端卡在「正在连接」"
+            lines += "domain-rules /qq.com/ -speed-check-mode none -no-serve-expired"
+            changed = true
+        }
+
+        if (changed) {
+            f.writeText(lines.joinToString("\n"))
+            AppState.log(
+                "配置迁移：测速 tcp:443、响应 first-ping、开启查询日志、qq.com 跳过测速（需要重载内核生效）"
+            )
         }
     }
 

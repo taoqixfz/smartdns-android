@@ -54,7 +54,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.smartdns.android.core.AdListUpdater
 import io.smartdns.android.core.AppState
+import io.smartdns.android.core.ExtraRules
 import io.smartdns.android.core.Prefs
+import io.smartdns.android.core.QueryLog
 import io.smartdns.android.core.RuntimeConfig
 import io.smartdns.android.core.RuntimeConfigReader
 import io.smartdns.android.core.RuntimeInstaller
@@ -62,6 +64,7 @@ import io.smartdns.android.core.SmartDnsService
 import io.smartdns.android.update.KernelInstaller
 import io.smartdns.android.vpn.DnsVpnService
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -101,7 +104,7 @@ fun MainScreen(
             StatusHeader(engineRunning, vpnRunning, version)
 
             TabRow(selectedTabIndex = tab) {
-                val titles = listOf("首页", "配置", "日志", "设置")
+                val titles = listOf("首页", "配置", "查询", "日志", "设置")
                 titles.forEachIndexed { index, title ->
                     Tab(
                         selected = tab == index,
@@ -130,11 +133,12 @@ fun MainScreen(
                         }
                     },
                     onOpenWebUi = onOpenWebUi,
-                    onGoSettings = { tab = 3 }
+                    onGoSettings = { tab = 4 }
                 )
 
                 1 -> ConfigTab()
-                2 -> LogTab(logs)
+                2 -> QueryLogTab()
+                3 -> LogTab(logs)
                 else -> SettingsTab(onOpenWebUi = onOpenWebUi)
             }
         }
@@ -350,6 +354,89 @@ private fun ConfigTab() {
 }
 
 @Composable
+private fun QueryLogTab() {
+    val context = LocalContext.current
+    var entries by remember { mutableStateOf<List<QueryLog.Entry>>(emptyList()) }
+    var filter by remember { mutableStateOf("") }
+    var hasLog by remember { mutableStateOf(false) }
+    var tick by remember { mutableIntStateOf(0) }
+    var auto by remember { mutableStateOf(true) }
+
+    LaunchedEffect(tick) {
+        val r = withContext(Dispatchers.IO) { QueryLog.read(context, 400) }
+        val any = withContext(Dispatchers.IO) { QueryLog.available(context) }
+        entries = r
+        hasLog = any
+    }
+
+    LaunchedEffect(auto) {
+        if (!auto) return@LaunchedEffect
+        while (true) {
+            delay(3000)
+            tick++
+        }
+    }
+
+    val shown = remember(entries, filter) {
+        val q = filter.trim().lowercase()
+        if (q.isEmpty()) entries
+        else entries.filter {
+            it.domain.lowercase().contains(q) || it.client.contains(q) || it.result.lowercase().contains(q)
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding()
+            .padding(12.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("DNS 查询记录", style = MaterialTheme.typography.titleSmall)
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = { auto = !auto }) { Text(if (auto) "自动刷新" else "已暂停") }
+            TextButton(onClick = { tick++ }) { Text("刷新") }
+        }
+
+        OutlinedTextField(
+            value = filter,
+            onValueChange = { filter = it },
+            label = { Text("过滤：域名 / 客户端 IP / 结果") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+            textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+        )
+
+        if (!hasLog) {
+            Text(
+                "还没有查询记录。先确认内核在运行，然后用一下网络（刷个网页、进一局游戏），几秒内就会出现。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(vertical = 8.dp)
+            )
+        }
+
+        LazyColumn(modifier = Modifier.weight(1f)) {
+            items(shown) { e ->
+                Text(
+                    text = "${e.time.substringAfter(' ')}  ${e.client}  ${e.domain}  ${e.qtype}  ${e.cost}ms  " +
+                        if (e.blocked) "已拦截" else e.result,
+                    style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 11.sp),
+                    color = if (e.blocked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(vertical = 1.dp)
+                )
+            }
+        }
+
+        Text(
+            "共 ${shown.size} 条，新的在最上面；由内核 audit 日志生成，滚动保留最近约 1MB。",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
 private fun LogTab(logs: List<String>) {
     val listState = rememberLazyListState()
 
@@ -400,6 +487,7 @@ private fun SettingsTab(onOpenWebUi: () -> Unit) {
     var adUrls by remember { mutableStateOf(prefs.adUrls) }
     var adState by remember { mutableStateOf("") }
     var adBusy by remember { mutableStateOf(false) }
+    var extraBlock by remember { mutableStateOf(prefs.extraBlock) }
 
     Column(
         modifier = Modifier
@@ -530,6 +618,26 @@ private fun SettingsTab(onOpenWebUi: () -> Unit) {
         val shown = adState.ifBlank { prefs.adLastResult }
         if (shown.isNotBlank()) {
             Text(shown, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+        }
+
+        SwitchRow(
+            title = "补充拦截规则（${ExtraRules.count()} 条）",
+            hint = "默认开启。上游订阅没收的常见广告/追踪域：tanx.com、alimama.com、" +
+                "click.taobao.com、connect.facebook.net、tongji.baidu.com。" +
+                "关闭只是把这几条撤掉，订阅规则一条都不动。",
+            checked = extraBlock
+        ) { on ->
+            extraBlock = on
+            prefs.extraBlock = on
+            scope.launch {
+                withContext(Dispatchers.IO) { ExtraRules.render(context) }
+                if (AppState.engineRunning.value) {
+                    SmartDnsService.restart(context)
+                    adState = if (on) "补充拦截规则已开启，内核正在重载" else "补充拦截规则已关闭，内核正在重载"
+                } else {
+                    adState = if (on) "补充拦截规则已开启（内核未运行，下次启动生效）" else "补充拦截规则已关闭"
+                }
+            }
         }
 
         HorizontalDivider()

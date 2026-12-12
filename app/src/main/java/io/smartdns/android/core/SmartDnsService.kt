@@ -155,6 +155,8 @@ class SmartDnsService : Service() {
                 RuntimeInstaller.ensureCacheFile(this)
                 RuntimeInstaller.ensureTlsCertConfig(this)
                 RuntimeInstaller.ensureRuleInclude(this)
+                // 每次重启都过一遍默认值迁移：用户点「重载配置」时也能拿到新版默认行为
+                RuntimeInstaller.ensureDefaultConfig(this)
             }
             val p = launchProcess()
             if (p == null) {
