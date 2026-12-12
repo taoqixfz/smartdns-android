@@ -30,10 +30,12 @@ object AdListUpdater {
 
     /** 默认订阅：217heidai/adblockfilters 的 smartdns 版（AdGuard/EasyList 等合并，8 小时一更）
      *
-     * 用 jsDelivr 直连（国内可通、实测 8 秒拉完 8.8MB）；同一条 GitHub raw 地址
-     * 也都能用，[mirrors] 会自动展开出 gitmirror / ghfast 等备用入口。 */
+     * 默认入口仍是原来那条 GitHub 加速链（1.3.7 一度改成 jsDelivr 直连，部分网络下
+     * cdn.jsdelivr.net 完全连不上，已改回）。真正保证「下得下来」的是 [download]：
+     * 把同一条 GitHub raw 地址展开成 jsDelivr / gh-proxy 等多个源**并行竞速**，
+     * 谁先下完用谁，不再赌单一入口。 */
     const val DEFAULT_URL =
-        "https://cdn.jsdelivr.net/gh/217heidai/adblockfilters@dist/adblocksmartdns.conf"
+        "https://v6.gh-proxy.org/https://raw.githubusercontent.com/217heidai/adblockfilters/dist/adblocksmartdns.conf"
 
     private val DOMAIN_RE = Regex("^[a-z0-9*_.-]+$")
     private val WS_RE = Regex("\\s+")
@@ -46,16 +48,17 @@ object AdListUpdater {
     fun urls(ctx: Context): List<String> =
         Prefs(ctx).adUrls.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
 
-    /** 老版本默认订阅地址（慢），升级时换成新默认值 */
-    private const val DEFAULT_URL_V1 =
-        "https://v6.gh-proxy.org/https://raw.githubusercontent.com/217heidai/adblockfilters/dist/adblocksmartdns.conf"
+    /** 1.3.7 用过的默认订阅地址（jsDelivr 直连，部分网络连不上），升级时改回原默认值 */
+    private const val DEFAULT_URL_V2 =
+        "https://cdn.jsdelivr.net/gh/217heidai/adblockfilters@dist/adblocksmartdns.conf"
 
-    /** 用户没改过订阅（还是老默认值）时，升级成新的默认入口 */
+    /** 用户没改过订阅（还是某个旧默认值）时，升级成当前默认入口 */
     fun migrateDefaultUrl(ctx: Context) {
         val prefs = Prefs(ctx)
-        if (prefs.adUrls.trim() == DEFAULT_URL_V1) {
+        val cur = prefs.adUrls.trim()
+        if (cur == DEFAULT_URL_V2) {
             prefs.adUrls = DEFAULT_URL
-            AppState.log("订阅地址迁移：改用 jsDelivr 直连（老加速链拉 8MB 会超时）")
+            AppState.log("订阅地址迁移：jsDelivr 直连改回 GitHub 加速链（多源并行竞速兜底）")
         }
     }
 
@@ -96,7 +99,7 @@ object AdListUpdater {
             onProgress("下载订阅 $n/${list.size} …")
 
             val reason: String? = try {
-                val text = download(url)
+                val text = download(ctx, url, onProgress)
                 onProgress("解析订阅 $n/${list.size} …")
                 val domains = LinkedHashSet<String>(4096)
                 text.lineSequence().forEach { line ->
@@ -221,29 +224,58 @@ object AdListUpdater {
     private fun countLines(f: File): Int =
         runCatching { f.bufferedReader().use { r -> var c = 0; while (r.readLine() != null) c++; c } }.getOrDefault(0)
 
-    private fun download(url: String): String {
-        val errs = mutableListOf<String>()
-        for (cand in mirrors(url)) {
-            try {
-                return downloadOne(cand)
-            } catch (t: Throwable) {
-                errs += "${hostOf(cand)}: ${t.message ?: t.javaClass.simpleName}"
+    /**
+     * 下载一条订阅：把同一个文件展开成多个镜像源，**并行竞速**，谁先下完用谁。
+     *
+     * 之前是逐个换源重试，问题是前面几个源各自卡满超时（8.8MB 的清单在限速的
+     * 加速链上经常 60 秒都下不完），用户看到的就是「一直转圈、最后失败」。
+     * 现在所有源同时开始，最快成功的那个直接返回，整体耗时约等于最快的那个源。
+     */
+    private fun download(ctx: Context?, url: String, onProgress: (String) -> Unit): String {
+        val cands = mirrors(url)
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(
+            cands.size.coerceIn(1, 5)
+        ) { r -> Thread(r, "adlist-download").apply { isDaemon = true } }
+        val done = java.util.concurrent.LinkedBlockingQueue<Any>()
+        val errs = java.util.concurrent.ConcurrentHashMap<String, String>()
+        try {
+            onProgress("并行下载中（${cands.size} 个源）…")
+            cands.forEach { cand ->
+                pool.execute {
+                    try {
+                        done.offer(downloadOne(ctx, cand))
+                    } catch (t: Throwable) {
+                        errs[hostOf(cand)] = t.message ?: t.javaClass.simpleName
+                        done.offer(t)
+                    }
+                }
             }
+            var finished = 0
+            while (finished < cands.size) {
+                val r = done.take()
+                if (r is String) return r
+                finished++
+                if (finished < cands.size) onProgress("有源失败，等其余源（$finished/${cands.size}）…")
+            }
+        } finally {
+            pool.shutdownNow()
         }
-        throw RuntimeException(errs.joinToString("；").ifBlank { "下载失败" })
+        throw RuntimeException(
+            errs.entries.joinToString("；") { "${it.key}: ${it.value}" }.ifBlank { "下载失败" }
+        )
     }
 
     private fun hostOf(u: String): String = runCatching { URL(u).host }.getOrDefault(u)
 
     /**
-     * 把一条 GitHub raw 地址展开成多个下载源，按实测速度排序。
+     * 把一条 GitHub raw 地址展开成多个下载源（[download] 里并行竞速）。
      *
-     * 起因：手机实测 `v6.gh-proxy.org` 这条加速链拉 8.8MB 要两分多钟（同一网络下
-     * jsDelivr 只要 8 秒），而 App 的读超时是 60 秒 —— 于是就出现「订阅永远下不下来、
-     * 广告过滤一直空着」。所以这里不再依赖单一入口，逐个换源重试。
+     * 用户填的地址永远排在最前面，剩下的都是同一份文件的其他入口：
+     * jsDelivr 系列、gh-proxy 系列、GitHub raw 原文。
      */
     private fun mirrors(url: String): List<String> {
         val out = LinkedHashSet<String>()
+        out += url.trim()
         var raw = url.trim()
         listOf(
             "https://v6.gh-proxy.org/", "https://gh-proxy.com/",
@@ -262,15 +294,37 @@ object AdListUpdater {
             val branch = m.groupValues[3]
             val path = m.groupValues[4]
             val rawUrl = "https://raw.githubusercontent.com/$owner/$repo/$branch/$path"
-            // 实测顺序：cdn.jsdelivr 最快（8.8MB / 8 秒），gcore、fastly 次之，gh-proxy 约 30 秒
+            out += "https://gh-proxy.com/$rawUrl"
             out += "https://cdn.jsdelivr.net/gh/$owner/$repo@$branch/$path"
             out += "https://gcore.jsdelivr.net/gh/$owner/$repo@$branch/$path"
             out += "https://fastly.jsdelivr.net/gh/$owner/$repo@$branch/$path"
-            out += "https://gh-proxy.com/$rawUrl"
             out += rawUrl
         }
-        out += url.trim()
         return out.toList()
+    }
+
+    /**
+     * 拿一个「不是 VPN」的物理网络（Wi-Fi / 移动数据），把下载连接绑上去。
+     *
+     * 为什么必须这么干：本 App 的 VPN 接管了全系统 DNS，内核重启、隧道重建、
+     * 上游抖动的那几秒里系统解析会整体失败，报错就是
+     * `Unable to resolve host "cdn.jsdelivr.net"`。订阅下载如果走系统解析，
+     * 就等于「用自己要装的规则所在的那套 DNS 去下载规则」，一旦内核状态不好就永远下不来。
+     * 绑到物理网络后走运营商/路由器的 DNS，和本机内核彻底解耦。
+     */
+    private fun physicalNetwork(ctx: Context?): android.net.Network? {
+        val cm = ctx?.getSystemService(Context.CONNECTIVITY_SERVICE)
+            as? android.net.ConnectivityManager ?: return null
+        val nets = runCatching { cm.allNetworks.toList() }.getOrDefault(emptyList())
+        return nets.firstOrNull { n ->
+            val caps = runCatching { cm.getNetworkCapabilities(n) }.getOrNull() ?: return@firstOrNull false
+            caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
+                caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) &&
+                (caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) ||
+                    caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) ||
+                    caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET))
+        }
     }
 
     /**
@@ -280,17 +334,19 @@ object AdListUpdater {
      *  - 第一次请求带 gzip（体积只有 1.9MB）
      *  - 万一中断，改用明文 + Range 断点续传接着下（最多 3 轮），不从头再来
      */
-    private fun downloadOne(url: String): String {
+    private fun downloadOne(ctx: Context?, url: String): String {
         var buf = java.io.ByteArrayOutputStream(9 shl 20)
         var useGzip = true
+        val net = physicalNetwork(ctx)
 
         repeat(3) { round ->
             var current = url
             var redirects = 0
             while (redirects < 5) {
-                val conn = (URL(current).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 15_000
-                    readTimeout = 45_000
+                val raw = if (net != null) net.openConnection(URL(current)) else URL(current).openConnection()
+                val conn = (raw as HttpURLConnection).apply {
+                    connectTimeout = 12_000
+                    readTimeout = 60_000
                     instanceFollowRedirects = true
                     setRequestProperty("User-Agent", "SmartDNS-Android/${android.os.Build.VERSION.SDK_INT}")
                     setRequestProperty("Accept", "*/*")
