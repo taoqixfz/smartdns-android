@@ -10,7 +10,7 @@ import android.os.ParcelFileDescriptor
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import io.smartdns.android.core.AppState
-import io.smartdns.android.core.Notifications
+import io.smartdns.android.core.NotifHub
 import io.smartdns.android.core.Prefs
 import io.smartdns.android.core.RuntimeConfigReader
 import io.smartdns.android.ui.MainActivity
@@ -36,7 +36,6 @@ class DnsVpnService : VpnService() {
         const val ACTION_START = "io.smartdns.android.vpn.START"
         const val ACTION_STOP = "io.smartdns.android.vpn.STOP"
 
-        private const val NOTIF_ID = 1002
         private const val TUN_V4 = "10.111.222.3"
         private const val DNS_V4 = "10.111.222.2"
         private const val TUN_V6 = "fd00:53:53::3"
@@ -79,7 +78,7 @@ class DnsVpnService : VpnService() {
         if (tun != null) return
 
         try {
-            startForeground(NOTIF_ID, notification("正在接管 DNS…"))
+            startForeground(NotifHub.ID, NotifHub.build(this, "正在接管 DNS…"))
         } catch (_: Throwable) {
             // 后台启动 FGS 受限时忽略，VPN 本身仍会通过 onStartCommand 建立
         }
@@ -128,7 +127,8 @@ class DnsVpnService : VpnService() {
         if (fd == null) {
             AppState.log("VPN 未建立（可能未授权或被其他 VPN 占用）")
             AppState.vpnRunning.value = false
-            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopForeground(STOP_FOREGROUND_DETACH)
+            NotifHub.refresh(this)
             stopSelf()
             return
         }
@@ -139,9 +139,7 @@ class DnsVpnService : VpnService() {
         AppState.vpnRunning.value = true
         val cfg = RuntimeConfigReader.read(this)
         AppState.log("DNS 接管已开启：$DNS_V4 → ${cfg.bindDisplay}")
-        runCatching {
-            getSystemService(NotificationManager::class.java)?.notify(NOTIF_ID, notification("DNS 接管中"))
-        }
+        NotifHub.refresh(this)
     }
 
     private var cfgPort = 0
@@ -160,7 +158,9 @@ class DnsVpnService : VpnService() {
 
     private fun stopTunnel() {
         stopTunnelInternal()
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        // 通知是内核/接管共用的那一条：这里只脱离，不删，交给 NotifHub 按剩余状态重画
+        stopForeground(STOP_FOREGROUND_DETACH)
+        NotifHub.refresh(this)
         stopSelf()
     }
 
@@ -185,24 +185,4 @@ class DnsVpnService : VpnService() {
         }
     }
 
-    // 和内核那条通知一样，统一走 Notifications.build()，图标（小图标 + 大图标）由它统一处理，
-    // 免得两条通知一个地球一个系统默认图标。
-    private fun notification(text: String) = Notifications.build(
-        ctx = this,
-        channel = Notifications.CHANNEL_VPN,
-        title = "SmartDNS · DNS 接管",
-        text = text,
-        actions = listOf(
-            "停止" to PendingIntent.getService(
-                this, 2,
-                Intent(this, DnsVpnService::class.java).setAction(ACTION_STOP),
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-            )
-        ),
-        contentIntent = PendingIntent.getActivity(
-            this, 3,
-            Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-    )
 }

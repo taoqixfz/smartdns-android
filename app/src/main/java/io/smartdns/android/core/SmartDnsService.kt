@@ -34,7 +34,8 @@ class SmartDnsService : Service() {
         const val ACTION_START = "io.smartdns.android.action.START"
         const val ACTION_STOP = "io.smartdns.android.action.STOP"
         const val ACTION_RESTART = "io.smartdns.android.action.RESTART"
-        private const val NOTIF_ID = 1001
+        /** 通知里的「停止」：内核和 DNS 接管一起停 */
+        const val ACTION_STOP_ALL = "io.smartdns.android.action.STOP_ALL"
 
         fun start(ctx: Context) {
             Prefs(ctx).engineWanted = true
@@ -67,12 +68,13 @@ class SmartDnsService : Service() {
     override fun onCreate() {
         super.onCreate()
         prefs = Prefs(this)
-        startForeground(NOTIF_ID, buildNotification("正在启动…"))
+        startForeground(NotifHub.ID, NotifHub.build(this, "正在启动…"))
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> stopEngine()
+            ACTION_STOP_ALL -> stopAll()
             ACTION_RESTART -> {
                 updateNotification("正在重启…")
                 process?.destroy()
@@ -85,7 +87,8 @@ class SmartDnsService : Service() {
                 if (prefs.engineWanted) {
                     startEngine()
                 } else {
-                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopForeground(STOP_FOREGROUND_DETACH)
+                    NotifHub.refresh(this)
                     stopSelf()
                 }
             }
@@ -161,7 +164,7 @@ class SmartDnsService : Service() {
             }
 
             AppState.engineRunning.value = true
-            updateNotification("运行中 · ${RuntimeInstaller.version(this).ifBlank { "未知版本" }}")
+            NotifHub.refresh(this)
 
             val code = try {
                 p.waitFor()
@@ -186,8 +189,8 @@ class SmartDnsService : Service() {
         }
 
         if (!wantRunning) {
-            updateNotification("已停止")
-            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopForeground(STOP_FOREGROUND_DETACH)
+            NotifHub.refresh(this)
             stopSelf()
         }
     }
@@ -234,38 +237,16 @@ class SmartDnsService : Service() {
         job?.cancel()
         job = null
         AppState.engineRunning.value = false
-        updateNotification("已停止")
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopForeground(STOP_FOREGROUND_DETACH)
+        NotifHub.refresh(this)
         stopSelf()
     }
 
-    private fun buildNotification(text: String): Notification {
-        val open = PendingIntent.getActivity(
-            this, 0,
-            Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-        val stop = PendingIntent.getService(
-            this, 1,
-            Intent(this, SmartDnsService::class.java).setAction(ACTION_STOP),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-        // 统一走 Notifications.build()：小图标（ic_stat 地球剪影）+ 大图标（ic_brand 品牌位图）
-        // 都由它负责。以前这里自己 new 一个 Builder，只 setSmallIcon(ic_tile)，
-        // 于是通知栏图标永远是系统那套默认图标，改 Notifications 完全不生效。
-        return Notifications.build(
-            ctx = this,
-            channel = Notifications.CHANNEL_ENGINE,
-            title = "SmartDNS",
-            text = text,
-            actions = listOf("停止" to stop),
-            contentIntent = open
-        )
+    /** 「停止」按钮：DNS 接管和内核一起停 */
+    private fun stopAll() {
+        runCatching { io.smartdns.android.vpn.DnsVpnService.stop(this) }
+        stopEngine()
     }
 
-    private fun updateNotification(text: String) {
-        runCatching {
-            getSystemService(NotificationManager::class.java)?.notify(NOTIF_ID, buildNotification(text))
-        }
-    }
+    private fun updateNotification(text: String) = NotifHub.refresh(this, text)
 }
