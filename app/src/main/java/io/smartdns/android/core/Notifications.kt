@@ -32,12 +32,14 @@ object Notifications {
     }
 
     /**
-     * 通知内容我们自己画（RemoteViews），不走系统的标准排版。
+     * 用系统标准排版，不再自绘通知内容。
      *
-     * 原因：通知卡片左侧那一格图标，在 MIUI/HyperOS 上是 ROM 拿「应用图标」自己渲染的，
-     * setSmallIcon / setLargeIcon 都改不动它（我们手机上那格一直是个黑底罗盘——
-     * 既不在 APK 资源里，也不听我们的 setLargeIcon）。自绘之后这一格是我们自己的图，
-     * 系统没有插手空间，顺带也不会再多出一个「右侧大图标」。
+     * vivo 官方《自定义通知适配规范》写得很明确：通知卡片左侧那一格「应用图标」是系统
+     * 自己画的（必选元素），应用画不掉、也改不动；应用在自定义布局里再画一遍 App 图标
+     * 属于「图标重复」，会被判为不合规。所以我们只提供标题、正文和「停止」按钮，
+     * 那一格交给系统去画应用图标。
+     *
+     * 状态栏小图标用白色位图（矢量小图标在部分 ROM 上会被替换成系统占位图）。
      */
     fun build(
         ctx: Context,
@@ -47,43 +49,18 @@ object Notifications {
         actions: List<Pair<String, PendingIntent>> = emptyList(),
         contentIntent: PendingIntent? = null
     ): Notification {
-        val rv = RemoteViews(ctx.packageName, R.layout.notification_smartdns)
-        rv.setImageViewResource(R.id.notif_icon, R.drawable.ic_brand)
-        rv.setTextViewText(R.id.notif_title, title)
-        rv.setTextViewText(R.id.notif_text, text)
-
-        contentIntent?.let {
-            rv.setOnClickPendingIntent(R.id.notif_root, it)
-            rv.setOnClickPendingIntent(R.id.notif_title, it)
-            rv.setOnClickPendingIntent(R.id.notif_text, it)
-        }
-
-        val action = actions.firstOrNull()
-        if (action != null) {
-            rv.setViewVisibility(R.id.notif_action, View.VISIBLE)
-            rv.setTextViewText(R.id.notif_action, action.first)
-            rv.setOnClickPendingIntent(R.id.notif_action, action.second)
-        } else {
-            rv.setViewVisibility(R.id.notif_action, View.GONE)
-        }
-
         val builder = NotificationCompat.Builder(ctx, channel)
-            // 状态栏小图标必须是白色剪影；这里用位图而不是矢量图：
-            // MIUI/HyperOS 渲染矢量小图标会失败并退回自己的「通用图标」（黑底罗盘就是这样来的），
-            // 位图则一定能画出来。
             .setSmallIcon(R.drawable.ic_stat_white)
             .setContentTitle(title)
             .setContentText(text)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setShowWhen(false)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setCustomContentView(rv)
-            .setCustomBigContentView(rv)
-        // 注意：不要用 DecoratedCustomViewStyle——它会把系统那套「应用图标」头部又套回来
+
         contentIntent?.let { builder.setContentIntent(it) }
+        actions.firstOrNull()?.let { (label, pi) -> builder.addAction(0, label, pi) }
         return builder.build()
     }
 }
