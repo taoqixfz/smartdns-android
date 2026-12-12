@@ -62,6 +62,8 @@ object NotifHub {
                 nm.notify(ID, build(ctx, override))
             }
         }
+        // 桌面小组件跟通知一起刷，两边永远显示同一份状态
+        io.smartdns.android.system.SmartDnsWidgetProvider.refresh(ctx)
     }
 
     fun cancel(ctx: Context) {

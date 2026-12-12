@@ -2,4 +2,9 @@
     <string name="app_name">SmartDNS</string>
     <string name="webui_title">SmartDNS 控制台</string>
     <string name="tile_label">SmartDNS</string>
+    <string name="shortcut_stop_short">停止 SmartDNS</string>
+    <string name="shortcut_stop_long">停止内核和 DNS 接管</string>
+    <string name="shortcut_start_short">启动 SmartDNS</string>
+    <string name="shortcut_start_long">启动 SmartDNS 内核</string>
+    <string name="widget_label">SmartDNS 状态</string>
 </resources>
