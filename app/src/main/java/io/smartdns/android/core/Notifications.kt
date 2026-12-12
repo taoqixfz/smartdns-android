@@ -3,36 +3,17 @@ package io.smartdns.android.core
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
-import android.graphics.Bitmap
+import android.view.View
+import android.widget.RemoteViews
 import androidx.core.app.NotificationCompat
-import androidx.core.content.ContextCompat
-import androidx.core.graphics.drawable.toBitmap
 import io.smartdns.android.R
 
 object Notifications {
 
     const val CHANNEL_ENGINE = "smartdns-engine"
     const val CHANNEL_VPN = "smartdns-vpn"
-
-    /** 桌面图标缓存：通知的大图标直接用它，保证「通知栏图标 = 桌面图标」 */
-    private var appIcon: Bitmap? = null
-
-    private fun appIcon(ctx: Context): Bitmap? {
-        appIcon?.let { return it }
-        // 不再去解 @mipmap/ic_launcher：
-        //   1) 它在 API 26+ 是 adaptive-icon 的 XML，BitmapFactory 直接返回 null；
-        //   2) 个别 ROM（HyperOS/MIUI）会把首次安装时的应用图标缓存下来，
-        //      桌面图标新的、通知栏还是旧的那个。
-        // 所以这里用一张自带的彩色矢量图（绿底白线地球）现画成位图，
-        // 得到什么就是什么，不受包图标缓存影响。
-        val bmp = runCatching {
-            ContextCompat.getDrawable(ctx, R.drawable.ic_brand)?.toBitmap(192, 192)
-        }.getOrNull()
-        appIcon = bmp
-        AppState.log("通知大图标：${bmp?.let { "${it.width}x${it.height}" } ?: "生成失败，退回系统默认"}")
-        return bmp
-    }
 
     fun ensureChannels(ctx: Context) {
         val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
@@ -50,30 +31,57 @@ object Notifications {
         )
     }
 
+    /**
+     * 通知内容我们自己画（RemoteViews），不走系统的标准排版。
+     *
+     * 原因：通知卡片左侧那一格图标，在 MIUI/HyperOS 上是 ROM 拿「应用图标」自己渲染的，
+     * setSmallIcon / setLargeIcon 都改不动它（我们手机上那格一直是个黑底罗盘——
+     * 既不在 APK 资源里，也不听我们的 setLargeIcon）。自绘之后这一格是我们自己的图，
+     * 系统没有插手空间，顺带也不会再多出一个「右侧大图标」。
+     */
     fun build(
         ctx: Context,
         channel: String,
         title: String,
         text: String,
-        actions: List<Pair<String, android.app.PendingIntent>> = emptyList(),
-        contentIntent: android.app.PendingIntent? = null
+        actions: List<Pair<String, PendingIntent>> = emptyList(),
+        contentIntent: PendingIntent? = null
     ): Notification {
+        val rv = RemoteViews(ctx.packageName, R.layout.notification_smartdns)
+        rv.setImageViewResource(R.id.notif_icon, R.drawable.ic_brand)
+        rv.setTextViewText(R.id.notif_title, title)
+        rv.setTextViewText(R.id.notif_text, text)
+
+        contentIntent?.let {
+            rv.setOnClickPendingIntent(R.id.notif_root, it)
+            rv.setOnClickPendingIntent(R.id.notif_title, it)
+            rv.setOnClickPendingIntent(R.id.notif_text, it)
+        }
+
+        val action = actions.firstOrNull()
+        if (action != null) {
+            rv.setViewVisibility(R.id.notif_action, View.VISIBLE)
+            rv.setTextViewText(R.id.notif_action, action.first)
+            rv.setOnClickPendingIntent(R.id.notif_action, action.second)
+        } else {
+            rv.setViewVisibility(R.id.notif_action, View.GONE)
+        }
+
         val builder = NotificationCompat.Builder(ctx, channel)
-            // 状态栏光靠一条 24dp 的剪影，形状信息几乎丢光，所以：
-            // 小图标用与桌面同构的地球剪影，大图标明确塞入品牌位图。
-            // 部分 ROM（HyperOS/MIUI）会缓存首次安装时的应用图标，
-            // 只靠 setSmallIcon 会出现「通知栏一个图标、桌面另一个图标」，加大图标可绕过缓存。
+            // 状态栏那条小图标仍需系统图标（不能是彩色位图），用地球剪影
             .setSmallIcon(R.drawable.ic_stat)
             .setContentTitle(title)
             .setContentText(text)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setShowWhen(false)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setCustomContentView(rv)
+            .setCustomBigContentView(rv)
+        // 注意：不要用 DecoratedCustomViewStyle——它会把系统那套「应用图标」头部又套回来
         contentIntent?.let { builder.setContentIntent(it) }
-        appIcon(ctx)?.let { builder.setLargeIcon(it) }
-        actions.forEach { (label, pi) -> builder.addAction(0, label, pi) }
         return builder.build()
     }
 }
