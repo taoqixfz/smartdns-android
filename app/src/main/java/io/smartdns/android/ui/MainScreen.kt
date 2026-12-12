@@ -554,6 +554,7 @@ private fun SettingsTab(onOpenWebUi: () -> Unit) {
 
         HorizontalDivider()
         Text("关于", style = MaterialTheme.typography.titleMedium)
+        InfoRow("App 版本", remember { appVersion(context) })
         Text(
             "本应用是 smartdns 的 Android 外壳：内核、Dashboard 前端均来自上游，遵循 GPLv3。",
             style = MaterialTheme.typography.bodySmall,
@@ -561,6 +562,12 @@ private fun SettingsTab(onOpenWebUi: () -> Unit) {
         )
     }
 }
+
+private fun appVersion(ctx: android.content.Context): String =
+    runCatching {
+        val pi = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
+        "${pi.versionName} (${pi.longVersionCode})"
+    }.getOrDefault("未知")
 
 @Composable
 private fun SwitchRow(title: String, hint: String, checked: Boolean, onChange: (Boolean) -> Unit) {

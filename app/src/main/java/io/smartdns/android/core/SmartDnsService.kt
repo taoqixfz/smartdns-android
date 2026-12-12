@@ -250,17 +250,17 @@ class SmartDnsService : Service() {
             Intent(this, SmartDnsService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        return NotificationCompat.Builder(this, Notifications.CHANNEL_ENGINE)
-            .setSmallIcon(R.drawable.ic_tile)
-            .setContentTitle("SmartDNS")
-            .setContentText(text)
-            .setOngoing(true)
-            .setOnlyAlertOnce(true)
-            .setCategory(NotificationCompat.CATEGORY_SERVICE)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setContentIntent(open)
-            .addAction(0, "停止", stop)
-            .build()
+        // 统一走 Notifications.build()：小图标（ic_stat 地球剪影）+ 大图标（ic_brand 品牌位图）
+        // 都由它负责。以前这里自己 new 一个 Builder，只 setSmallIcon(ic_tile)，
+        // 于是通知栏图标永远是系统那套默认图标，改 Notifications 完全不生效。
+        return Notifications.build(
+            ctx = this,
+            channel = Notifications.CHANNEL_ENGINE,
+            title = "SmartDNS",
+            text = text,
+            actions = listOf("停止" to stop),
+            contentIntent = open
+        )
     }
 
     private fun updateNotification(text: String) {

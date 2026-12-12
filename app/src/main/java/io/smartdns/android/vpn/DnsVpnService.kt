@@ -185,28 +185,24 @@ class DnsVpnService : VpnService() {
         }
     }
 
-    private fun notification(text: String) = NotificationCompat.Builder(this, Notifications.CHANNEL_VPN)
-        .setSmallIcon(io.smartdns.android.R.drawable.ic_tile)
-        .setContentTitle("SmartDNS · DNS 接管")
-        .setContentText(text)
-        .setOngoing(true)
-        .setOnlyAlertOnce(true)
-        .setPriority(NotificationCompat.PRIORITY_LOW)
-        .setCategory(NotificationCompat.CATEGORY_SERVICE)
-        .setContentIntent(
-            PendingIntent.getActivity(
-                this, 3,
-                Intent(this, MainActivity::class.java),
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-            )
-        )
-        .addAction(
-            0, "停止",
-            PendingIntent.getService(
+    // 和内核那条通知一样，统一走 Notifications.build()，图标（小图标 + 大图标）由它统一处理，
+    // 免得两条通知一个地球一个系统默认图标。
+    private fun notification(text: String) = Notifications.build(
+        ctx = this,
+        channel = Notifications.CHANNEL_VPN,
+        title = "SmartDNS · DNS 接管",
+        text = text,
+        actions = listOf(
+            "停止" to PendingIntent.getService(
                 this, 2,
                 Intent(this, DnsVpnService::class.java).setAction(ACTION_STOP),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             )
+        ),
+        contentIntent = PendingIntent.getActivity(
+            this, 3,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        .build()
+    )
 }

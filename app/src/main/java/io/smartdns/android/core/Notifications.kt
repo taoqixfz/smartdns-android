@@ -55,11 +55,12 @@ object Notifications {
         channel: String,
         title: String,
         text: String,
-        actions: List<Pair<String, android.app.PendingIntent>> = emptyList()
+        actions: List<Pair<String, android.app.PendingIntent>> = emptyList(),
+        contentIntent: android.app.PendingIntent? = null
     ): Notification {
         val builder = NotificationCompat.Builder(ctx, channel)
             // 状态栏光靠一条 24dp 的剪影，形状信息几乎丢光，所以：
-            // 小图标用与桌面同构的地球剪影，大图标明确塞入桌面图标位图。
+            // 小图标用与桌面同构的地球剪影，大图标明确塞入品牌位图。
             // 部分 ROM（HyperOS/MIUI）会缓存首次安装时的应用图标，
             // 只靠 setSmallIcon 会出现「通知栏一个图标、桌面另一个图标」，加大图标可绕过缓存。
             .setSmallIcon(R.drawable.ic_stat)
@@ -69,6 +70,8 @@ object Notifications {
             .setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+        contentIntent?.let { builder.setContentIntent(it) }
         appIcon(ctx)?.let { builder.setLargeIcon(it) }
         actions.forEach { (label, pi) -> builder.addAction(0, label, pi) }
         return builder.build()
