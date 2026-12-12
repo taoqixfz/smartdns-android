@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 13+ 的图标变体：多了 monochrome（主题图标 / 通知里系统自己画的那版）。
+     没有 monochrome 时，MIUI/HyperOS 会从彩色前景里自己猜一个剪影，
+     猜出来的东西经常和品牌完全不像（我们这边被画成了一个黑底罗盘）。 -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/ic_launcher_background" />
+    <foreground android:drawable="@mipmap/ic_launcher_foreground" />
+    <monochrome android:drawable="@drawable/ic_mono" />
+</adaptive-icon>

@@ -68,8 +68,10 @@ object Notifications {
         }
 
         val builder = NotificationCompat.Builder(ctx, channel)
-            // 状态栏那条小图标仍需系统图标（不能是彩色位图），用地球剪影
-            .setSmallIcon(R.drawable.ic_stat)
+            // 状态栏小图标必须是白色剪影；这里用位图而不是矢量图：
+            // MIUI/HyperOS 渲染矢量小图标会失败并退回自己的「通用图标」（黑底罗盘就是这样来的），
+            // 位图则一定能画出来。
+            .setSmallIcon(R.drawable.ic_stat_white)
             .setContentTitle(title)
             .setContentText(text)
             .setOngoing(true)

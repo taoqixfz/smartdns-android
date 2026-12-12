@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 单色版图标：给 Android 13+ 的「主题图标」用（MIUI/HyperOS 会把通知和桌面图标
+     改成单色描摹版）。不提供的话，系统会自己从彩色前景里「猜」一个剪影，
+     猜出来经常是四不像。这里给一个明确的、实心填充的地球剪影。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 外圈：圆环用 even-odd 挖空 -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M54,24a30,30 0 1,0 0.01,0z M54,30a24,24 0 1,1 -0.01,0z" />
+    <!-- 赤道 -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M25,51h58v6h-58z" />
+    <!-- 经线 -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M54,24a15,30 0 0,1 0,60a15,30 0 0,1 0,-60z M54,30a9,24 0 0,0 0,48a9,24 0 0,0 0,-48z" />
+</vector>
