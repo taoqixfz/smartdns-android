@@ -27,7 +27,13 @@ object QueryLog {
         val group: String,
         val result: String
     ) {
-        val blocked: Boolean get() = result == "soa" || result.startsWith("dualstack soa")
+        /**
+         * 内核返回了合成的空应答（SOA）。
+         *
+         * 注意别一律当成「被拦截」：广告规则命中和「该域名本来就没有这种记录」
+         * （最常见的 AAAA）在内核日志里都是 `soa` 这一种写法，审计日志不分。
+         */
+        val soa: Boolean get() = result == "soa" || result.startsWith("dualstack soa")
     }
 
     private val LINE_RE = Regex(

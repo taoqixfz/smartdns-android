@@ -420,16 +420,18 @@ private fun QueryLogTab() {
             items(shown) { e ->
                 Text(
                     text = "${e.time.substringAfter(' ')}  ${e.client}  ${e.domain}  ${e.qtype}  ${e.cost}ms  " +
-                        if (e.blocked) "已拦截" else e.result,
+                        if (e.soa) "SOA" else e.result,
                     style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 11.sp),
-                    color = if (e.blocked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                    color = if (e.soa) MaterialTheme.colorScheme.onSurfaceVariant
+                    else MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.padding(vertical = 1.dp)
                 )
             }
         }
 
         Text(
-            "共 ${shown.size} 条，新的在最上面；由内核 audit 日志生成，滚动保留最近约 1MB。",
+            "共 ${shown.size} 条，新的在最上面。SOA = 内核直接合成空应答：可能命中了拦截规则，" +
+                "也可能该域名本来就没有这种记录（AAAA 最常见）。",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )

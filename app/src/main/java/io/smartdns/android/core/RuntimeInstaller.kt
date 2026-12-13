@@ -358,6 +358,7 @@ object RuntimeInstaller {
         }
         migrateKnownDefaults(ctx)
         migrateLatencyAndAudit(ctx)
+        migrateGameRule(ctx)
     }
 
     /**
@@ -443,7 +444,12 @@ object RuntimeInstaller {
             }
         }.toMutableList()
 
-        val hasGameRule = lines.any { it.substringBefore('#').trim().startsWith("domain-rules /qq.com/") }
+        val hasGameRule = lines.any {
+            val t = it.substringBefore('#').trim()
+            t.startsWith("domain-rules /qq.com/") ||
+                t.startsWith("domain-rules /df.qq.com/") ||
+                t.startsWith("domain-rules /tplay.qq.com/")
+        }
         if (!hasGameRule) {
             lines += ""
             lines += "# 由 App 补充（1.4.2）：腾讯系（微信/QQ/三角洲行动等手游）跳过测速、不用过期缓存"
@@ -457,6 +463,58 @@ object RuntimeInstaller {
             AppState.log(
                 "配置迁移：测速 tcp:443、响应 first-ping、开启查询日志、qq.com 跳过测速（需要重载内核生效）"
             )
+        }
+    }
+
+    /**
+     * 1.4.2 用的是宽松的 `/qq.com/`，会连微信、QQ 主域一起跳过测速。
+     *
+     * 1.4.3 依据真机查询日志收窄到两处：
+     *  - `df.qq.com`：三角洲的服务器发现 / 大厅 / 资源 CDN（dscs-prod-*、lobby-prod-b、cdn.df 等）
+     *  - `tplay.qq.com`：对局接入（dfm-ws.broker.tplay.qq.com）
+     * 只替换「和 1.4.2 一字不差」的那一行，用户自己写过的不碰。
+     */
+    private fun migrateGameRule(ctx: Context) {
+        val f = confFile(ctx)
+        if (!f.isFile) return
+        val old = f.readText()
+        val hadWide = old.contains("domain-rules /qq.com/ -speed-check-mode none -no-serve-expired")
+
+        val keep = mutableListOf<String>()
+        var replaced = false
+        old.lines().forEach { line ->
+            when {
+                line.trim() == "domain-rules /qq.com/ -speed-check-mode none -no-serve-expired" -> {
+                    if (!replaced) {
+                        keep += "domain-rules /df.qq.com/ -speed-check-mode none -no-serve-expired"
+                        keep += "domain-rules /tplay.qq.com/ -speed-check-mode none -no-serve-expired"
+                        replaced = true
+                    }
+                }
+
+                // 1.4.2 配套的两行注释一起换掉，别留下「qq.com 全域」的错误说明
+                hadWide && line.trim().startsWith("# 由 App 补充（1.4.2）") -> Unit
+                hadWide && line.trim().startsWith("# 游戏接入服务器用 443 测不准") -> Unit
+
+                else -> keep += line
+            }
+        }
+
+        // 去重：1.4.2 迁移 + 1.4.3 迁移连续跑过时，这两行可能被写了两遍
+        val seen = HashSet<String>()
+        val deduped = keep.filter { line ->
+            val t = line.trim()
+            if (t.startsWith("domain-rules /df.qq.com/") || t.startsWith("domain-rules /tplay.qq.com/")) {
+                seen.add(t)
+            } else {
+                true
+            }
+        }
+
+        val next = deduped.joinToString("\n")
+        if (next != old) {
+            f.writeText(next)
+            AppState.log("配置迁移：游戏规则从 /qq.com/ 收窄到 /df.qq.com/ + /tplay.qq.com/（需要重载内核生效）")
         }
     }
 
