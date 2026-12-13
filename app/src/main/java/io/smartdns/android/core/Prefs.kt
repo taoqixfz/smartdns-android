@@ -46,10 +46,13 @@ class Prefs(context: Context) {
         set(value) = sp.edit().putString("ad_last_result", value).apply()
 
     /**
-     * 补充拦截规则（上游订阅没收的 5 个常见广告/追踪域），默认开启。
-     * 单独存一份，关闭时只是把 conf/rules.extra.conf 清空，订阅规则一条都不动。
+     * 广告过滤总开关，**默认关闭**。
+     *
+     * 关闭时不引用任何订阅规则，内核一条域名都不拦；订阅链接和已下载的清单都留着，
+     * 打开开关后（再点一次更新或直接重载）立即恢复。改成默认关是因为
+     * 「该拦的漏、不该拦的偶尔误伤」会直接影响正常上网，让用户自己决定要不要开。
      */
-    var extraBlock: Boolean
-        get() = sp.getBoolean("extra_block", true)
-        set(value) = sp.edit().putBoolean("extra_block", value).apply()
+    var adBlock: Boolean
+        get() = sp.getBoolean("ad_block", false)
+        set(value) = sp.edit().putBoolean("ad_block", value).apply()
 }

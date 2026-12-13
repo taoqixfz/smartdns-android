@@ -76,6 +76,10 @@ object AdListUpdater {
      * 现在单个订阅失败会沿用上一次的清单，全部失败则一行规则都不动。
      */
     fun update(ctx: Context, onProgress: (String) -> Unit = {}): Result {
+        if (!Prefs(ctx).adBlock) {
+            // 开关关着就什么都不写：已下载的清单留在磁盘上，打开开关立刻能用，不用重下
+            return Result(false, "广告过滤是关闭状态，先把设置里的开关打开再更新")
+        }
         val list = urls(ctx)
         if (list.isEmpty()) {
             return Result(false, "没有订阅链接，先填一个再更新")
@@ -187,6 +191,7 @@ object AdListUpdater {
      * 否则「广告过滤开着但一条规则都没加载」这种状态会一直没人发现。
      */
     fun updateIfStale(ctx: Context, maxAgeHours: Long = 24) {
+        if (!Prefs(ctx).adBlock) return
         val prefs = Prefs(ctx)
         val healthy = rulesHealthy(ctx)
         if (healthy) {

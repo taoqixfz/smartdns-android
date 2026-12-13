@@ -78,7 +78,7 @@ class DnsVpnService : VpnService() {
         if (tun != null) return
 
         try {
-            startForeground(NotifHub.ID, NotifHub.build(this, "正在接管 DNS…"))
+            startForeground(NotifHub.ID, NotifHub.build(this, "正在接管 DNS…", "正在建立 DNS 接管…"))
         } catch (_: Throwable) {
             // 后台启动 FGS 受限时忽略，VPN 本身仍会通过 onStartCommand 建立
         }

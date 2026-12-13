@@ -75,7 +75,7 @@ class SmartDnsService : Service() {
     override fun onCreate() {
         super.onCreate()
         prefs = Prefs(this)
-        startForeground(NotifHub.ID, NotifHub.build(this, "正在启动…"))
+        startForeground(NotifHub.ID, NotifHub.build(this, "正在启动内核…", "正在加载配置与规则"))
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -83,7 +83,7 @@ class SmartDnsService : Service() {
             ACTION_STOP -> stopEngine()
             ACTION_STOP_ALL -> stopAll()
             ACTION_RESTART -> {
-                updateNotification("正在重启…")
+                updateNotification("正在重启…", "内核正在重载配置")
                 process?.destroy()
                 if (!wantRunning) startEngine()
             }
@@ -123,8 +123,8 @@ class SmartDnsService : Service() {
         RuntimeInstaller.ensureCaFile(this)
         RuntimeInstaller.ensureCacheFile(this)
         RuntimeInstaller.ensureTlsCertConfig(this)
-        RuntimeInstaller.ensureRuleInclude(this)
         RuntimeInstaller.ensureDefaultConfig(this)
+        RuntimeInstaller.ensureRuleInclude(this)
 
         AppState.runtimeVersion.value = RuntimeInstaller.version(this)
         job = scope.launch {
@@ -135,7 +135,7 @@ class SmartDnsService : Service() {
             if (!RuntimeInstaller.isInstalled(this@SmartDnsService)) {
                 AppState.log("内核未安装：请到「设置」里下载内核包，或使用带内置内核的版本")
                 AppState.engineRunning.value = false
-                updateNotification("内核未安装")
+                updateNotification("内核未安装", "点首页「启动」重新安装内核")
                 runCatching { stopSelf() }
                 return@launch
             }
@@ -154,16 +154,16 @@ class SmartDnsService : Service() {
                 RuntimeInstaller.ensureCaFile(this)
                 RuntimeInstaller.ensureCacheFile(this)
                 RuntimeInstaller.ensureTlsCertConfig(this)
-                RuntimeInstaller.ensureRuleInclude(this)
                 // 每次重启都过一遍默认值迁移：用户点「重载配置」时也能拿到新版默认行为
                 RuntimeInstaller.ensureDefaultConfig(this)
+                RuntimeInstaller.ensureRuleInclude(this)
             }
             val p = launchProcess()
             if (p == null) {
                 failures++
                 if (failures >= 3) {
                     AppState.engineRunning.value = false
-                    updateNotification("启动失败，请查看日志")
+                    updateNotification("启动失败，请查看日志", "DNS 未接管")
                     wantRunning = false
                     prefs.engineWanted = false
                     break
@@ -188,7 +188,7 @@ class SmartDnsService : Service() {
             failures++
             if (failures > 5) {
                 AppState.log("内核反复退出（code=$code），已停止自动重启")
-                updateNotification("已停止（内核异常）")
+                updateNotification("已停止（内核异常）", "DNS 未接管")
                 wantRunning = false
                 prefs.engineWanted = false
                 break
@@ -257,5 +257,5 @@ class SmartDnsService : Service() {
         stopEngine()
     }
 
-    private fun updateNotification(text: String) = NotifHub.refresh(this, text)
+    private fun updateNotification(text: String, body: String? = null) = NotifHub.refresh(this, text, body)
 }

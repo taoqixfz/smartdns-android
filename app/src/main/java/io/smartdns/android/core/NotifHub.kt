@@ -30,7 +30,7 @@ object NotifHub {
             "内核未运行"
         }
 
-    fun build(ctx: Context, override: String? = null): Notification {
+    fun build(ctx: Context, override: String? = null, body: String? = null): Notification {
         val open = PendingIntent.getActivity(
             ctx, 0,
             Intent(ctx, MainActivity::class.java),
@@ -46,20 +46,20 @@ object NotifHub {
             channel = Notifications.CHANNEL_ENGINE,
             // 标题放状态，正文放接管情况：vivo 收起态只会显示系统原生这行标题+正文
             title = override ?: titleText(),
-            text = statusText(),
+            text = body ?: statusText(),
             actions = listOf("停止" to stop),
             contentIntent = open
         )
     }
 
     /** 状态变化后刷新；两个服务都停了就把通知撤掉 */
-    fun refresh(ctx: Context, override: String? = null) {
+    fun refresh(ctx: Context, override: String? = null, body: String? = null) {
         val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
         runCatching {
-            if (override == null && !AppState.engineRunning.value && !AppState.vpnRunning.value) {
+            if (override == null && body == null && !AppState.engineRunning.value && !AppState.vpnRunning.value) {
                 nm.cancel(ID)
             } else {
-                nm.notify(ID, build(ctx, override))
+                nm.notify(ID, build(ctx, override, body))
             }
         }
         // 桌面小组件跟通知一起刷，两边永远显示同一份状态

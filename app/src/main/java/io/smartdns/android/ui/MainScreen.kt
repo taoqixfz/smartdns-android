@@ -1,5 +1,6 @@
 package io.smartdns.android.ui
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -54,7 +55,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.smartdns.android.core.AdListUpdater
 import io.smartdns.android.core.AppState
-import io.smartdns.android.core.ExtraRules
 import io.smartdns.android.core.Prefs
 import io.smartdns.android.core.QueryLog
 import io.smartdns.android.core.RuntimeConfig
@@ -385,6 +385,12 @@ private fun QueryLogTab() {
         }
     }
 
+    val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+    fun copy(text: String, tip: String) {
+        clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("smartdns-query", text))
+        android.widget.Toast.makeText(context, tip, android.widget.Toast.LENGTH_SHORT).show()
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -396,6 +402,15 @@ private fun QueryLogTab() {
             Spacer(Modifier.weight(1f))
             TextButton(onClick = { auto = !auto }) { Text(if (auto) "自动刷新" else "已暂停") }
             TextButton(onClick = { tick++ }) { Text("刷新") }
+            TextButton(
+                onClick = {
+                    if (shown.isEmpty()) {
+                        android.widget.Toast.makeText(context, "没有可复制的记录", android.widget.Toast.LENGTH_SHORT).show()
+                    } else {
+                        copy(shown.joinToString("\n") { queryLine(it) }, "已复制 ${shown.size} 条（点单条可只复制那条）")
+                    }
+                }
+            ) { Text("复制") }
         }
 
         OutlinedTextField(
@@ -419,24 +434,30 @@ private fun QueryLogTab() {
         LazyColumn(modifier = Modifier.weight(1f)) {
             items(shown) { e ->
                 Text(
-                    text = "${e.time.substringAfter(' ')}  ${e.client}  ${e.domain}  ${e.qtype}  ${e.cost}ms  " +
-                        if (e.soa) "SOA" else e.result,
+                    text = queryLine(e),
                     style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 11.sp),
                     color = if (e.soa) MaterialTheme.colorScheme.onSurfaceVariant
                     else MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(vertical = 1.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { copy(queryLine(e), "已复制这一条") }
+                        .padding(vertical = 1.dp)
                 )
             }
         }
 
         Text(
-            "共 ${shown.size} 条，新的在最上面。SOA = 内核直接合成空应答：可能命中了拦截规则，" +
-                "也可能该域名本来就没有这种记录（AAAA 最常见）。",
+            "共 ${shown.size} 条，新的在最上面。点「复制」复制当前列表，点单条只复制那一条。" +
+                "SOA = 内核直接合成空应答：可能命中了拦截规则，也可能该域名本来就没有这种记录（AAAA 最常见）。",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
 }
+
+/** 查询页一行文本，界面显示和复制到剪贴板用同一份格式。 */
+private fun queryLine(e: QueryLog.Entry): String =
+    "${e.time}  ${e.client}  ${e.domain}  ${e.qtype}  ${e.cost}ms  " + if (e.soa) "SOA" else e.result
 
 @Composable
 private fun LogTab(logs: List<String>) {
@@ -489,7 +510,7 @@ private fun SettingsTab(onOpenWebUi: () -> Unit) {
     var adUrls by remember { mutableStateOf(prefs.adUrls) }
     var adState by remember { mutableStateOf("") }
     var adBusy by remember { mutableStateOf(false) }
-    var extraBlock by remember { mutableStateOf(prefs.extraBlock) }
+    var adBlock by remember { mutableStateOf(prefs.adBlock) }
 
     Column(
         modifier = Modifier
@@ -541,6 +562,26 @@ private fun SettingsTab(onOpenWebUi: () -> Unit) {
         HorizontalDivider()
 
         Text("广告过滤（订阅）", style = MaterialTheme.typography.titleMedium)
+
+        SwitchRow(
+            title = if (adBlock) "广告过滤：已开启" else "广告过滤：已关闭",
+            hint = "默认关闭。关着的时候内核一条广告域名都不拦，订阅清单留在手机上但不生效；" +
+                "打开后重新载入内核即可开始拦截。拦截可能误伤正常网页，自己决定要不要开。",
+            checked = adBlock
+        ) { on ->
+            adBlock = on
+            prefs.adBlock = on
+            scope.launch {
+                withContext(Dispatchers.IO) { RuntimeInstaller.ensureRuleInclude(context) }
+                if (AppState.engineRunning.value) {
+                    SmartDnsService.restart(context)
+                    adState = if (on) "广告过滤已开启，内核正在重载" else "广告过滤已关闭，内核正在重载"
+                } else {
+                    adState = if (on) "广告过滤已开启（内核未运行，下次启动生效）" else "广告过滤已关闭"
+                }
+            }
+        }
+
         Text(
             "一行一个订阅链接，和 AdGuard 一样直接贴规则地址即可。" +
                 "支持 smartdns 的 address /域名/#、hosts、AdGuard 语法和纯域名清单；" +
@@ -601,10 +642,14 @@ private fun SettingsTab(onOpenWebUi: () -> Unit) {
         }
         if (ruleCount >= 0) {
             Text(
-                if (ruleCount > 0) "当前生效规则：$ruleCount 条域名" else "当前生效规则：0 条（规则未加载，点「立即更新规则」重下）",
+                when {
+                    !adBlock -> "当前未拦截广告（开关关着，规则文件留着，打开即生效）"
+                    ruleCount > 0 -> "当前生效规则：$ruleCount 条域名"
+                    else -> "当前生效规则：0 条（规则未加载，点「立即更新规则」重下）"
+                },
                 style = MaterialTheme.typography.labelSmall,
-                color = if (ruleCount > 0) MaterialTheme.colorScheme.onSurfaceVariant
-                else MaterialTheme.colorScheme.error
+                color = if (adBlock && ruleCount == 0) MaterialTheme.colorScheme.error
+                else MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
         if (last > 0) {
@@ -620,26 +665,6 @@ private fun SettingsTab(onOpenWebUi: () -> Unit) {
         val shown = adState.ifBlank { prefs.adLastResult }
         if (shown.isNotBlank()) {
             Text(shown, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-        }
-
-        SwitchRow(
-            title = "补充拦截规则（${ExtraRules.count()} 条）",
-            hint = "默认开启。上游订阅没收的常见广告/追踪域：tanx.com、alimama.com、" +
-                "click.taobao.com、connect.facebook.net、tongji.baidu.com。" +
-                "关闭只是把这几条撤掉，订阅规则一条都不动。",
-            checked = extraBlock
-        ) { on ->
-            extraBlock = on
-            prefs.extraBlock = on
-            scope.launch {
-                withContext(Dispatchers.IO) { ExtraRules.render(context) }
-                if (AppState.engineRunning.value) {
-                    SmartDnsService.restart(context)
-                    adState = if (on) "补充拦截规则已开启，内核正在重载" else "补充拦截规则已关闭，内核正在重载"
-                } else {
-                    adState = if (on) "补充拦截规则已开启（内核未运行，下次启动生效）" else "补充拦截规则已关闭"
-                }
-            }
         }
 
         HorizontalDivider()

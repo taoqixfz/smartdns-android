@@ -276,21 +276,25 @@ object RuntimeInstaller {
     }
 
     /**
-     * 广告过滤的挂载点。
+     * 主配置里 `conf-file` 的挂载点：只跟「广告过滤」开关走。
      *
-     * 规则本体由 [AdListUpdater] 按订阅生成到 conf/rules.generated.conf，
-     * 这里只负责两件事：
-     *  1. 保证 rules.generated.conf 存在（空文件内核也能读）；
-     *  2. 主配置里挂一行 `conf-file <绝对路径>`，并在升级时把老版本自动塞进去的
-     *     `domain-set -name adlist` 两行注释掉，避免新旧规则同时生效。
+     * 打开才挂 `rules.generated.conf`；关着时订阅清单留在磁盘上但不被引用，
+     * 内核一条广告域名都不拦。每次（重）启动内核前都按开关重写这一段。
+     * 1.4.2 的 `rules.extra.conf`、1.4.4 中间版本的 `rules.game.conf` 一并清掉——
+     * 全局游戏优化现在直接写进主配置，不再是一个开关。
      */
     fun ensureRuleInclude(ctx: Context) {
         runCatching {
             ensureDirs(ctx)
+            val prefs = Prefs(ctx)
+
             val gen = AdListUpdater.generatedConf(ctx)
             if (!gen.isFile) {
                 gen.writeText("# 由 App 自动生成：广告过滤订阅规则（设置 → 广告过滤 里更新）\n")
             }
+
+            File(confDir(ctx), "rules.extra.conf").delete()
+            File(confDir(ctx), "rules.game.conf").delete()
 
             val conf = confFile(ctx)
             if (!conf.isFile) return
@@ -312,37 +316,41 @@ object RuntimeInstaller {
                 AppState.log("配置迁移：内置 adlist 规则已停用，改用订阅规则")
             }
 
-            // 2) 挂上 conf-file：订阅规则一个文件、补充拦截规则一个文件
-            //    补充规则的开关只改文件内容，不改这两行 include，避免反复改用户配置
-            ExtraRules.render(ctx)
-
-            val text = conf.readText()
-            val wired = text.lines().any { line ->
+            // 2) 先摘掉所有由 App 挂的 include（含旧版的 extra / game），再按开关挂回去
+            val keep = conf.readText().lines().filterNot { line ->
                 val t = line.trim()
-                !t.startsWith("#") && t.startsWith("conf-file") && t.contains("rules.generated.conf")
-            }
-            if (!wired) {
-                conf.appendText(
-                    "\n# 由 App 自动补充：广告过滤订阅规则（在「设置 → 广告过滤」里维护订阅链接）\n" +
-                        "conf-file ${gen.absolutePath}\n"
-                )
-                AppState.log("配置补全：conf-file → ${gen.absolutePath}")
+                t.startsWith("# 由 App 自动补充") ||
+                    (t.startsWith("conf-file") &&
+                        (t.contains("rules.generated.conf") ||
+                            t.contains("rules.extra.conf") ||
+                            t.contains("rules.game.conf")))
+            }.toMutableList()
+            while (keep.isNotEmpty() && keep.last().isBlank()) keep.removeAt(keep.size - 1)
+
+            if (prefs.adBlock) {
+                keep += ""
+                keep += "# 由 App 自动补充：广告过滤订阅规则（设置 → 广告过滤 里维护订阅链接）"
+                keep += "conf-file ${gen.absolutePath}"
             }
 
-            val extra = ExtraRules.file(ctx)
-            val extraWired = conf.readText().lines().any { line ->
-                val t = line.trim()
-                !t.startsWith("#") && t.startsWith("conf-file") && t.contains("rules.extra.conf")
-            }
-            if (!extraWired) {
-                conf.appendText(
-                    "\n# 由 App 自动补充：订阅里没有的补充拦截规则（设置 → 补充拦截规则 可关）\n" +
-                        "conf-file ${extra.absolutePath}\n"
+            val next = keep.joinToString("\n") + "\n"
+            val before = conf.readText()
+            if (next != before) {
+                conf.writeText(next)
+                AppState.log(
+                    "配置补全：广告过滤=${if (prefs.adBlock) "开" else "关"}（需要重载内核生效）"
                 )
-                AppState.log("配置补全：conf-file → ${extra.absolutePath}")
             }
         }
     }
+
+    /**
+     * 全局游戏优化的那一行。
+     *
+     * 对所有域名生效，不按游戏域名打补丁——网游接入域换得比规则更新快，
+     * 写死某个游戏等于换服就失效。
+     */
+    private const val GAME_RULE = "domain-rules /./ -speed-check-mode none -no-serve-expired"
 
     /** 首次启动写入默认配置；已存在则不动（升级不覆盖用户配置），但会迁移老版本默认值。 */
     fun ensureDefaultConfig(ctx: Context) {
@@ -444,77 +452,51 @@ object RuntimeInstaller {
             }
         }.toMutableList()
 
-        val hasGameRule = lines.any {
-            val t = it.substringBefore('#').trim()
-            t.startsWith("domain-rules /qq.com/") ||
-                t.startsWith("domain-rules /df.qq.com/") ||
-                t.startsWith("domain-rules /tplay.qq.com/")
-        }
-        if (!hasGameRule) {
-            lines += ""
-            lines += "# 由 App 补充（1.4.2）：腾讯系（微信/QQ/三角洲行动等手游）跳过测速、不用过期缓存"
-            lines += "# 游戏接入服务器用 443 测不准，测偏了会被送到远节点；过期缓存会让客户端卡在「正在连接」"
-            lines += "domain-rules /qq.com/ -speed-check-mode none -no-serve-expired"
-            changed = true
-        }
-
         if (changed) {
             f.writeText(lines.joinToString("\n"))
-            AppState.log(
-                "配置迁移：测速 tcp:443、响应 first-ping、开启查询日志、qq.com 跳过测速（需要重载内核生效）"
-            )
+            AppState.log("配置迁移：测速 tcp:443、响应 first-ping、开启查询日志（需要重载内核生效）")
         }
     }
 
     /**
-     * 1.4.2 用的是宽松的 `/qq.com/`，会连微信、QQ 主域一起跳过测速。
+     * 撤掉 1.4.2 / 1.4.3 按游戏域名写死的那几行，换成一行全局规则。
      *
-     * 1.4.3 依据真机查询日志收窄到两处：
-     *  - `df.qq.com`：三角洲的服务器发现 / 大厅 / 资源 CDN（dscs-prod-*、lobby-prod-b、cdn.df 等）
-     *  - `tplay.qq.com`：对局接入（dfm-ws.broker.tplay.qq.com）
-     * 只替换「和 1.4.2 一字不差」的那一行，用户自己写过的不碰。
+     * 现在不再按域名打补丁：网游接入域换得比规则更新快，写死某个游戏等于换服即失效。
+     * 只认那几个已知的默认写法，用户自己加的 domain-rules 一律不动。
      */
     private fun migrateGameRule(ctx: Context) {
         val f = confFile(ctx)
         if (!f.isFile) return
         val old = f.readText()
-        val hadWide = old.contains("domain-rules /qq.com/ -speed-check-mode none -no-serve-expired")
 
-        val keep = mutableListOf<String>()
-        var replaced = false
-        old.lines().forEach { line ->
-            when {
-                line.trim() == "domain-rules /qq.com/ -speed-check-mode none -no-serve-expired" -> {
-                    if (!replaced) {
-                        keep += "domain-rules /df.qq.com/ -speed-check-mode none -no-serve-expired"
-                        keep += "domain-rules /tplay.qq.com/ -speed-check-mode none -no-serve-expired"
-                        replaced = true
-                    }
-                }
+        val obsolete = setOf(
+            "domain-rules /qq.com/ -speed-check-mode none -no-serve-expired",
+            "domain-rules /df.qq.com/ -speed-check-mode none -no-serve-expired",
+            "domain-rules /tplay.qq.com/ -speed-check-mode none -no-serve-expired"
+        )
 
-                // 1.4.2 配套的两行注释一起换掉，别留下「qq.com 全域」的错误说明
-                hadWide && line.trim().startsWith("# 由 App 补充（1.4.2）") -> Unit
-                hadWide && line.trim().startsWith("# 游戏接入服务器用 443 测不准") -> Unit
-
-                else -> keep += line
-            }
-        }
-
-        // 去重：1.4.2 迁移 + 1.4.3 迁移连续跑过时，这两行可能被写了两遍
-        val seen = HashSet<String>()
-        val deduped = keep.filter { line ->
+        val keep = old.lines().filterNot { line ->
             val t = line.trim()
-            if (t.startsWith("domain-rules /df.qq.com/") || t.startsWith("domain-rules /tplay.qq.com/")) {
-                seen.add(t)
-            } else {
-                true
-            }
+            t in obsolete ||
+                t.startsWith("# 由 App 补充（1.4.2）") ||
+                t.startsWith("# 游戏接入服务器用 443 测不准") ||
+                t.startsWith("# 腾讯系游戏（三角洲行动实机抓到的域名）") ||
+                t.startsWith("#   对局接入  dfm-ws") ||
+                t.startsWith("#   服务器发现 dscs-prod") ||
+                t.startsWith("# 只对这两个后缀跳过测速")
+        }.toMutableList()
+
+        if (keep.none { it.trim() == GAME_RULE }) {
+            while (keep.isNotEmpty() && keep.last().isBlank()) keep.removeAt(keep.size - 1)
+            keep += ""
+            keep += "# 全局游戏优化（对所有域名生效，不针对某个游戏）：不测速、不用过期缓存"
+            keep += GAME_RULE
         }
 
-        val next = deduped.joinToString("\n")
+        val next = keep.joinToString("\n") + "\n"
         if (next != old) {
             f.writeText(next)
-            AppState.log("配置迁移：游戏规则从 /qq.com/ 收窄到 /df.qq.com/ + /tplay.qq.com/（需要重载内核生效）")
+            AppState.log("配置迁移：游戏规则改为全局一行（对所有域名不测速、不用过期缓存），需要重载内核生效")
         }
     }
 
